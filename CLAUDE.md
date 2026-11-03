@@ -18,7 +18,7 @@ uv run python main.py serve [--port 8000]                             # FastAPI 
 
 uv run pytest                                  # offline suite (live tests excluded by default)
 uv run pytest tests/test_rules.py::test_clean_invoice_has_no_findings   # single test
-uv run pytest -m live                          # real Grok extraction vs fixtures; needs the key
+uv run pytest -m live -s                       # real Grok: extraction vs fixtures, plus the full pipeline vs ANSWER_KEY (~15 min); needs the key
 ```
 
 Frontend (`web/`, React + Vite + Tailwind + TanStack Query):
