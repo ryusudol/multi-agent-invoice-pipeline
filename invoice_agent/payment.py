@@ -6,6 +6,7 @@ idempotency key `{invoice key}:delta:{previously paid}->{approved total}`.
 
 from invoice_agent import db
 from invoice_agent.events import now_iso
+from invoice_agent.ingestion.normalize import format_money
 from invoice_agent.models import PaymentResult
 
 
@@ -37,36 +38,48 @@ def pay(
             vendor=vendor,
             approved_total_cents=approved_total_cents,
             previously_paid_cents=previously_paid,
+            overpaid_cents=max(previously_paid - approved_total_cents, 0) if status == "nothing_due" else 0,
             idempotency_key=key,
             payment_id=payment_id,
         )
 
-    existing = db.payment_for_total(invoice_key, approved_total_cents)
-    if existing is not None:
-        previously = approved_total_cents - existing["amount_cents"]
-        return result("already_paid", existing["amount_cents"], previously, existing["idempotency_key"], existing["id"])
+    # One write-locked transaction: two approvals of different versions of the same invoice (CLI and
+    # dashboard at once) can't both read the same "already paid" and each pay their own difference.
+    with db.write_lock() as conn:
+        existing = db.payment_for_total(invoice_key, approved_total_cents, conn)
+        if existing is not None:
+            previously = approved_total_cents - existing["amount_cents"]
+            return result("already_paid", existing["amount_cents"], previously, existing["idempotency_key"], existing["id"])
 
-    previously_paid = db.paid_cents(invoice_key)
-    key = f"{invoice_key}:delta:{_amount(previously_paid)}->{_amount(approved_total_cents)}"
-    delta = approved_total_cents - previously_paid
-    if delta <= 0:
-        return result("nothing_due", 0, previously_paid, key)
+        previously_paid = db.paid_cents(invoice_key, conn)
+        key = f"{invoice_key}:delta:{_amount(previously_paid)}->{_amount(approved_total_cents)}"
+        delta = approved_total_cents - previously_paid
+        if delta <= 0:
+            return result("nothing_due", 0, previously_paid, key)
 
-    payment_id = db.insert_payment(
-        run_id=run_id,
-        invoice_number=invoice_number,
-        invoice_key=invoice_key,
-        vendor=vendor,
-        amount_cents=delta,
-        currency=currency,
-        approved_total_cents=approved_total_cents,
-        idempotency_key=key,
-        paid_at=now_iso(),
-    )
-    if payment_id is None:  # another process paid this exact delta first
-        row = db.get_payment_by_key(key)
-        assert row is not None
-        return result("already_paid", row["amount_cents"], previously_paid, key, row["id"])
+        payment_id = db.insert_payment(
+            conn,
+            run_id=run_id,
+            invoice_number=invoice_number,
+            invoice_key=invoice_key,
+            vendor=vendor,
+            amount_cents=delta,
+            currency=currency,
+            approved_total_cents=approved_total_cents,
+            idempotency_key=key,
+            paid_at=now_iso(),
+        )
 
     mock_payment(vendor, delta / 100, currency, key)
     return result("paid", delta, previously_paid, key, payment_id)
+
+
+def payment_note(result: PaymentResult) -> str:
+    """One line for lists, empty for a plain full payment. Says when nothing moved, and flags overpayment."""
+    if result.status == "paid":
+        return "Paid the difference from an earlier version" if result.previously_paid_cents else ""
+    if result.status == "already_paid":
+        return "Already paid by an earlier run; no new payment"
+    if result.overpaid_cents:
+        return f"Overpaid by {format_money(result.overpaid_cents, result.currency)}: earlier versions paid more than this total"
+    return "Nothing due: already paid in full"

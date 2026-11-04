@@ -63,6 +63,10 @@ def test_currency_defaults_to_usd():
         ("26-Jan-2O26", date(2026, 1, 26)),
         ("January 27, 2026", date(2026, 1, 27)),
         ("01/28/2026", date(2026, 1, 28)),
+        ("01-28-2026", date(2026, 1, 28)),
+        ("28/01/2026", date(2026, 1, 28)),  # day first only when month first can't be right
+        ("28.01.2026", date(2026, 1, 28)),
+        ("02/03/2026", date(2026, 2, 3)),
         ("yesterday", None),
     ],
 )
@@ -96,3 +100,10 @@ def test_widget_c_stays_unknown(catalog):
     assert catalog_match("WidgetC", catalog) == None
     assert suggest("WidgetC", catalog) == ["WidgetA", "WidgetB"]
     assert catalog_match("SuperGizmo", catalog) == None
+
+
+def test_catalog_match_ignores_case(catalog):
+    assert catalog_match("WIDGETA", catalog) == "WidgetA"
+    assert catalog_match("gadget x (rush order)", catalog) == "GadgetX"
+    assert catalog_match("WIDGETC", catalog) == None
+    assert suggest("WIDGETC", catalog) == ["WidgetA", "WidgetB"]

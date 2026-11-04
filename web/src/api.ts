@@ -73,6 +73,7 @@ export interface Payment {
   currency: string;
   approved_total_cents: number;
   previously_paid_cents: number;
+  overpaid_cents?: number; // absent on runs saved before it existed
   idempotency_key: string;
 }
 

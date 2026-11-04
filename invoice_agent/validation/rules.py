@@ -13,6 +13,8 @@ from invoice_agent.ingestion.normalize import (
     format_money,
     item_key,
     normalize_currency,
+    normalize_invoice_number,
+    normalize_vendor,
     round_cents,
     split_parenthetical,
     to_decimal,
@@ -22,23 +24,28 @@ from invoice_agent.models import ComputedTotals, Finding, FindingCode, Invoice, 
 Catalog = Mapping[str, Mapping[str, Any] | sqlite3.Row]  # sku -> {"stock", "unit_price"}
 
 
+def catalog_sku(name: str, catalog: Catalog) -> str | None:
+    """The catalog item with exactly this name, ignoring spaces and case: 'WIDGET A' -> 'WidgetA'."""
+    key = item_key(name).lower()
+    return next((sku for sku in catalog if sku.lower() == key), None)
+
+
 def catalog_match(description: str, catalog: Catalog) -> str | None:
-    """Exact match after removing spaces, then again after stripping a trailing parenthetical.
+    """Exact match (ignoring spaces and case), then again after stripping a trailing parenthetical.
 
     Similar names never match: WidgetC stays unknown.
     """
-    if item_key(description) in catalog:
-        return item_key(description)
+    if sku := catalog_sku(description, catalog):
+        return sku
     name, note = split_parenthetical(description)
-    if note and item_key(name) in catalog:
-        return item_key(name)
-    return None
+    return catalog_sku(name, catalog) if note else None
 
 
 def suggest(description: str, catalog: Catalog) -> list[str]:
     """Similar catalog names, for a "did you mean" hint only."""
     name, _ = split_parenthetical(description)
-    return sorted(difflib.get_close_matches(item_key(name), list(catalog), n=3, cutoff=0.8))
+    by_key = {sku.lower(): sku for sku in catalog}
+    return sorted(by_key[k] for k in difflib.get_close_matches(item_key(name).lower(), list(by_key), n=3, cutoff=0.8))
 
 
 def match_lines(invoice: Invoice, catalog: Catalog) -> list[LineCheck]:
@@ -93,10 +100,11 @@ def _warning(code: FindingCode, message: str, line: int | None = None, **data: A
 
 
 def check_required(invoice: Invoice) -> list[Finding]:
+    """Normalized, so a bare label such as 'Invoice No.' counts as missing: payment needs a number to key on."""
     findings = []
-    if not invoice.vendor:
+    if not normalize_vendor(invoice.vendor):
         findings.append(_error(FindingCode.MISSING_FIELD, "Vendor name is missing", field="vendor"))
-    if not invoice.invoice_number:
+    if not normalize_invoice_number(invoice.invoice_number):
         findings.append(_error(FindingCode.MISSING_FIELD, "Invoice number is missing", field="invoice_number"))
     if not invoice.line_items:
         findings.append(_error(FindingCode.MISSING_FIELD, "Invoice has no line items", field="line_items"))

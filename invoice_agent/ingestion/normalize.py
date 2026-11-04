@@ -12,6 +12,10 @@ _DATE_FORMATS = (
     "%Y-%m-%d",
     "%Y/%m/%d",
     "%m/%d/%Y",
+    "%m-%d-%Y",
+    "%d/%m/%Y",  # only when the US reading fails, e.g. 15/01/2026
+    "%d-%m-%Y",
+    "%d.%m.%Y",
     "%d-%b-%Y",
     "%d %b %Y",
     "%b %d %Y",

@@ -32,10 +32,12 @@ from invoice_agent.orchestrator import (
     create_run,
     due_on_approval,
     load_state,
+    recover_stale_runs,
     resolve_review,
     run_pipeline,
     state_from_row,
 )
+from invoice_agent.payment import payment_note
 
 WEB_DIST = config.ROOT / "web" / "dist"
 MAX_UPLOAD_BYTES = 10 * 1024 * 1024
@@ -70,6 +72,7 @@ class Worker:
 
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+    recover_stale_runs()  # runs a killed server left behind
     app.state.worker = Worker()
     yield
     app.state.worker.stop()
@@ -141,7 +144,7 @@ def headline(state: RunState) -> str:
     if state.error:
         return state.error
     if state.payment:
-        return "" if state.payment.amount_cents == state.total_cents else "Paid the difference from an earlier version"
+        return payment_note(state.payment)
     if state.decision and state.decision.reasons:
         return state.decision.reasons[0]
     return ""

@@ -145,3 +145,9 @@ def test_risk_signals_are_warnings(catalog):
     findings, _ = findings_for(invoice, catalog)
     assert codes(findings) == [FindingCode.RISK_SIGNAL]
     assert findings[0].severity == Severity.WARNING
+
+
+def test_placeholder_number_and_vendor_count_as_missing(catalog):
+    findings, _ = findings_for(make_invoice(invoice_number="Invoice No.", vendor="—"), catalog)
+    missing = {f.data["field"] for f in findings if f.code == FindingCode.MISSING_FIELD}
+    assert missing == {"invoice_number", "vendor"}

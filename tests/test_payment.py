@@ -1,7 +1,10 @@
+import threading
+import time
+
 import pytest
 
 from invoice_agent import db, payment
-from invoice_agent.payment import amount_due, pay
+from invoice_agent.payment import amount_due, pay, payment_note
 
 KEY = "INV-1004/precision parts ltd"
 
@@ -58,6 +61,9 @@ def test_lower_total_after_payment_pays_nothing(bank):
     result = pay_1004(189000, run_id=2)
     assert result.status == "nothing_due"
     assert result.amount_cents == 0
+    assert result.overpaid_cents == 405000
+    assert "Overpaid by $4,050.00" in payment_note(result)
+    assert bank == [("Precision Parts Ltd.", 5940.0, "USD", f"{KEY}:delta:0.00->5940.00")]
     assert len(bank) == 1
 
 
@@ -68,3 +74,39 @@ def test_amount_due_matches_what_pay_sends():
     assert amount_due(KEY, 594000) == 405000
     assert pay_1004(594000, run_id=2).amount_cents == 405000
     assert amount_due(KEY, 594000) == 0
+
+
+def test_payment_notes():
+    assert payment_note(pay_1004(189000)) == ""
+    assert payment_note(pay_1004(594000, run_id=2)) == "Paid the difference from an earlier version"
+    assert payment_note(pay_1004(594000, run_id=3)).startswith("Already paid")
+    assert payment_note(pay_1004(500000, run_id=4)).startswith("Overpaid by $940.00")
+
+
+def test_concurrent_approvals_of_two_versions_pay_the_total_once(monkeypatch):
+    """Each pay() reads what was paid, then inserts. Without one locked transaction, both read $0 and
+    both pay in full; with it, the second waits and pays only the difference (or nothing)."""
+    real = db.paid_cents
+
+    def slow_paid_cents(*args):
+        paid = real(*args)
+        time.sleep(0.2)  # widen the read-then-insert window
+        return paid
+
+    monkeypatch.setattr(db, "paid_cents", slow_paid_cents)
+    results, errors = [], []
+
+    def approve(total, run_id):
+        try:
+            results.append(pay_1004(total, run_id))
+        except Exception as exc:  # a dead thread would otherwise only warn
+            errors.append(exc)
+
+    threads = [threading.Thread(target=approve, args=(total, n)) for n, total in enumerate((189000, 594000), 1)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    assert errors == []
+    assert sorted(r.status for r in results) in (["paid", "paid"], ["nothing_due", "paid"])
+    assert real(KEY) == 594000

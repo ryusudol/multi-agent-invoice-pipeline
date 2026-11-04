@@ -14,6 +14,7 @@ from invoice_agent.events import EventType, PipelineEvent
 from invoice_agent.ingestion.normalize import due_date_text, format_money
 from invoice_agent.models import Outcome, RunStatus, Severity, Usage
 from invoice_agent.orchestrator import RunState, due_on_approval
+from invoice_agent.payment import payment_note
 
 STATUS_STYLE = {
     RunStatus.PAID: ("PAID", "bold green"),
@@ -172,6 +173,8 @@ def render_result(console: Console, state: RunState, verbose: bool = False) -> N
         p = state.payment
         amount = format_money(p.amount_cents, p.currency)
         summary.add_row("Payment", amount if p.status == "paid" else f"{amount} ({p.status.replace('_', ' ')})")
+        if p.overpaid_cents:
+            summary.add_row("Overpaid", Text(payment_note(p), style="yellow"))
     if state.status == RunStatus.DUPLICATE and state.duplicate:
         summary.add_row("Duplicate of", f"{state.duplicate.earlier} ({state.duplicate.earlier_status})")
     if state.error:
@@ -205,9 +208,9 @@ def render_summary(console: Console, states: list[RunState]) -> None:
         elif state.error:
             reason = state.error
         elif state.payment:
-            # Only worth saying when part of the total was paid (a revision).
+            # Only worth saying when not exactly the total was paid (a revision, or nothing moved).
             p = state.payment
-            reason = "" if p.amount_cents == state.total_cents else f"paid {format_money(p.amount_cents, p.currency)}"
+            reason = f"paid {format_money(p.amount_cents, p.currency)}" if p.status == "paid" and p.previously_paid_cents else payment_note(p)
         elif state.decision:
             reason = "; ".join(state.decision.reasons[:2])
         else:

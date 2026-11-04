@@ -229,6 +229,7 @@ class PaymentResult(BaseModel):
     vendor: str
     approved_total_cents: int
     previously_paid_cents: int
+    overpaid_cents: int = 0  # paid for earlier versions beyond this version's total
     idempotency_key: str
     payment_id: int | None = None
 

@@ -9,6 +9,7 @@ import logging
 import sqlite3
 import time
 from collections.abc import Callable
+from datetime import UTC, datetime, timedelta
 from enum import StrEnum
 from pathlib import Path
 
@@ -255,7 +256,7 @@ def _validate(state: RunState, sink: EventSink) -> tuple[str, str]:
         sink.emit(Stage.VALIDATE, EventType.FINDING, f"[{finding.severity}] {finding.message}", **finding.model_dump(mode="json"))
     report = state.validation
     errors, warnings = len(report.errors), len(report.warnings)
-    return "validated", f"{errors} error{'s' * (errors > 1)}, {warnings} warning{'s' * (warnings > 1)}"
+    return "validated", f"{errors} error{'s' * (errors != 1)}, {warnings} warning{'s' * (warnings != 1)}"
 
 
 def _policy_gate(state: RunState, sink: EventSink) -> tuple[str, str]:
@@ -301,6 +302,8 @@ def _payment(state: RunState, sink: EventSink) -> tuple[str, str]:
         message = f"Already paid {amount} under {result.idempotency_key}; no new payment"
     else:
         message = f"Nothing due: {format_money(result.previously_paid_cents, result.currency)} already paid"
+        if result.overpaid_cents:
+            message += f", {format_money(result.overpaid_cents, result.currency)} more than this version's total; recover it from {result.vendor}"
     sink.emit(Stage.PAYMENT, EventType.PAYMENT, message, **result.model_dump(mode="json"))
     return "paid", message
 
@@ -383,6 +386,30 @@ def _drive(state: RunState, stage: Stage, sink: EventSink) -> RunState:
     return state
 
 
+def recover_stale_runs() -> list[int]:
+    """Clean up runs whose process died mid-run, so they don't show as processing forever or block the
+    invoice as a duplicate. Only runs with no activity for STALE_RUN_MINUTES: the CLI and the API share
+    the database, so a run without that gap may belong to a live process.
+
+    A run claimed for review but never continued goes back to needs_review; any other run fails.
+    """
+    cutoff = (datetime.now(UTC) - timedelta(minutes=config.STALE_RUN_MINUTES)).isoformat(timespec="milliseconds")
+    recovered = []
+    for row in db.stale_runs(cutoff):
+        run_id, stage = row["id"], Stage(row["stage"])
+        sink = EventSink(run_id)
+        idle = f"no activity for {config.STALE_RUN_MINUTES} minutes"
+        if stage == Stage.NEEDS_REVIEW:
+            db.update_run(run_id, status=RunStatus.NEEDS_REVIEW.value)
+            sink.emit(stage, EventType.REVIEW_REQUESTED, f"The review decision was never applied ({idle}); waiting for review again")
+        else:
+            error = f"Stopped during {stage} without finishing ({idle})"
+            db.update_run(run_id, status=RunStatus.FAILED.value, stage=Stage.FAILED.value, error=error, finished_at=now_iso())
+            sink.emit(stage, EventType.ERROR, error)
+        recovered.append(run_id)
+    return recovered
+
+
 def create_run(path: str | Path) -> int:
     """Register a run before it starts, so the API can hand back its id while it is queued."""
     return db.create_run(str(path), now_iso())
@@ -390,6 +417,7 @@ def create_run(path: str | Path) -> int:
 
 def run_pipeline(path: str | Path, on_event: EventCallback | None = None, run_id: int | None = None) -> RunState:
     path = Path(path)
+    recover_stale_runs()
     run_id = run_id or create_run(path)
     row = db.get_run(run_id)
     assert row is not None
@@ -406,6 +434,7 @@ def resolve_review(
     outcome = Outcome(decision)
     if outcome not in (Outcome.APPROVE, Outcome.REJECT):
         raise ReviewError("A review decision must be approve or reject")
+    recover_stale_runs()
     state = load_state(run_id)
     if state.status != RunStatus.NEEDS_REVIEW or not db.claim_review(run_id):
         raise ReviewError(f"Run #{run_id} is {state.status}, not waiting for review")

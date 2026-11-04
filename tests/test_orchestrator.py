@@ -236,3 +236,56 @@ def test_interrupted_run_is_failed_and_does_not_block_rerun(scripted, monkeypatc
     monkeypatch.setitem(orchestrator.HANDLERS, orchestrator.Stage.VALIDATE, validate)
     scripted.load(script)
     assert run_pipeline(INVOICES / "invoice_1001.txt").status == RunStatus.PAID
+
+
+def backdate(run_id):
+    """Make a run look like its process died long ago: every timestamp an hour old."""
+    with db.transaction() as conn:
+        conn.execute("UPDATE runs SET started_at = '2000-01-01T00:00:00.000+00:00' WHERE id = ?", (run_id,))
+        conn.execute("UPDATE events SET ts = '2000-01-01T00:00:00.000+00:00' WHERE run_id = ?", (run_id,))
+
+
+def killed_mid_run(scripted, monkeypatch) -> int:
+    """A run saved with its fingerprint at validate, then left at processing (as after SIGKILL)."""
+    from invoice_agent import orchestrator
+
+    def interrupt(state, sink):
+        raise KeyboardInterrupt
+
+    scripted.load({"intake": [intake()]})
+    # A scoped patch: monkeypatch.undo() would also undo the temp DB_PATH from conftest.
+    with monkeypatch.context() as patch, pytest.raises(KeyboardInterrupt):
+        patch.setitem(orchestrator.HANDLERS, orchestrator.Stage.VALIDATE, interrupt)
+        run_pipeline(INVOICES / "invoice_1001.txt")
+    db.update_run(1, status="processing", stage="validate", error=None, finished_at=None)
+    return 1
+
+
+SCRIPT_1001 = {"intake": [intake()], "validation": [matching("WidgetA", "WidgetB")], "vp": [vp()], "critic": [AGREE]}
+
+
+def test_stale_run_is_failed_and_does_not_block_rerun(scripted, monkeypatch):
+    run_id = killed_mid_run(scripted, monkeypatch)
+    backdate(run_id)
+    scripted.load(SCRIPT_1001)
+    assert run_pipeline(INVOICES / "invoice_1001.txt").status == RunStatus.PAID
+    stale = load_state(run_id)
+    assert stale.status == RunStatus.FAILED
+    assert stale.error and "without finishing" in stale.error
+
+
+def test_recently_active_run_is_left_alone(scripted, monkeypatch):
+    # It may belong to another live process (CLI and API share the database), so it still counts.
+    killed_mid_run(scripted, monkeypatch)
+    scripted.load(SCRIPT_1001)
+    assert run_pipeline(INVOICES / "invoice_1001.txt").status == RunStatus.DUPLICATE
+    assert load_state(1).status == RunStatus.PROCESSING
+
+
+def test_claimed_review_that_never_continued_can_be_reviewed_again(scripted):
+    scripted.load({"intake": [INTAKE_1010], "validation": [matching("WidgetA", "WidgetB", "GadgetX", "WidgetA")], "vp": [vp("needs_review")], "critic": [AGREE]})
+    run_id = run_pipeline(INVOICES / "invoice_1010.txt").run_id
+    assert db.claim_review(run_id)  # the process that claimed it died here
+    backdate(run_id)
+    state = resolve_review(run_id, "approve", "Rush order agreed by phone")
+    assert state.status == RunStatus.PAID

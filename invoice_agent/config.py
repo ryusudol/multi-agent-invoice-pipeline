@@ -27,6 +27,10 @@ EXTRACTION_RETRIES = 2
 # VP draft + Critic review rounds for strict review before escalating to a human.
 MAX_CRITIQUE_ROUNDS = 3
 
+# A started run with no new event for this long was stopped (process killed or crashed) and is cleaned up.
+# Far above the longest gap a live run has between events (one agent call is capped at AGENT_TIMEOUT_SECONDS).
+STALE_RUN_MINUTES = 15
+
 
 def xai_api_key() -> str | None:
     return os.getenv("XAI_API_KEY") or None

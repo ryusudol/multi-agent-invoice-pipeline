@@ -91,7 +91,7 @@ def test_nulls_negatives_and_ocr_pass():
     assert check_extraction(inv_1012, source("invoice_1012.pdf")) == []
 
 
-def test_unparseable_invoice_date_is_caught_but_due_date_is_not():
+def test_invented_invoice_date_is_caught_but_odd_due_date_is_not():
     text = source("invoice_1003.txt")
     base = dict(
         invoice_number="INV-1003",
@@ -106,6 +106,14 @@ def test_unparseable_invoice_date_is_caught_but_due_date_is_not():
     problems = check_extraction(make_invoice(**base, invoice_date="the twentieth"), text)
     assert any("invoice_date" in p for p in problems)
 
+
+
+def test_unknown_date_format_copied_as_written_passes():
+    text = "INV-1001 Widgets Inc. Date: 15 janvier 2026\nWidgetA 10 250.00\nWidgetB 5 500.00\nSubtotal 5000.00 Tax 0% 0.00 Total 5000.00"
+    # Retrying can't change a date that is already copied exactly; only an invented one is sent back.
+    assert check_extraction(make_invoice(invoice_date="15 janvier 2026"), text) == []
+    problems = check_extraction(make_invoice(invoice_date="15 jan 2026 (approx)"), text)
+    assert any("invoice_date" in p for p in problems)
 
 def test_blank_strings_become_null():
     assert make_invoice(vendor="  ").vendor is None

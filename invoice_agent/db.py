@@ -100,6 +100,24 @@ def transaction(path: Path | None = None) -> Iterator[sqlite3.Connection]:
         yield conn
 
 
+@contextmanager
+def write_lock() -> Iterator[sqlite3.Connection]:
+    """A transaction that holds the write lock from its first read, so check-then-insert is atomic across processes."""
+    with closing(connect()) as conn, conn:
+        conn.execute("BEGIN IMMEDIATE")
+        yield conn
+
+
+@contextmanager
+def _using(conn: sqlite3.Connection | None) -> Iterator[sqlite3.Connection]:
+    """Run inside the caller's transaction if given one, else in a new one."""
+    if conn is not None:
+        yield conn
+    else:
+        with transaction() as new:
+            yield new
+
+
 def init_db(path: Path | None = None, reset: bool = False) -> None:
     """Create tables and seed inventory. Safe to call on every run."""
     path = path or config.DB_PATH
@@ -144,6 +162,17 @@ def claim_review(run_id: int) -> bool:
             "UPDATE runs SET status = 'processing' WHERE id = ? AND status = 'needs_review'", (run_id,)
         )
         return cur.rowcount == 1
+
+
+def stale_runs(cutoff: str) -> list[sqlite3.Row]:
+    """Started runs still marked processing whose last event is older than `cutoff`. Queued runs are
+    skipped: they have no events while they wait for the API worker."""
+    with transaction() as conn:
+        return conn.execute(
+            "SELECT id, stage FROM runs WHERE status = 'processing' AND stage != 'queued' "
+            "AND COALESCE((SELECT MAX(ts) FROM events WHERE events.run_id = runs.id), started_at) < ?",
+            (cutoff,),
+        ).fetchall()
 
 
 def get_run(run_id: int) -> sqlite3.Row | None:
@@ -215,17 +244,19 @@ def list_events(run_id: int) -> list[sqlite3.Row]:
         return conn.execute("SELECT * FROM events WHERE run_id = ? ORDER BY id", (run_id,)).fetchall()
 
 
-def paid_cents(invoice_key: str) -> int:
-    with transaction() as conn:
+def paid_cents(invoice_key: str, conn: sqlite3.Connection | None = None) -> int:
+    with _using(conn) as conn:
         row = conn.execute(
             "SELECT COALESCE(SUM(amount_cents), 0) FROM payments WHERE invoice_key = ?", (invoice_key,)
         ).fetchone()
         return int(row[0])
 
 
-def payment_for_total(invoice_key: str, approved_total_cents: int) -> sqlite3.Row | None:
+def payment_for_total(
+    invoice_key: str, approved_total_cents: int, conn: sqlite3.Connection | None = None
+) -> sqlite3.Row | None:
     """The payment that already brought this invoice key up to this approved total, if any."""
-    with transaction() as conn:
+    with _using(conn) as conn:
         return conn.execute(
             "SELECT * FROM payments WHERE invoice_key = ? AND approved_total_cents = ? ORDER BY id LIMIT 1",
             (invoice_key, approved_total_cents),
@@ -233,6 +264,7 @@ def payment_for_total(invoice_key: str, approved_total_cents: int) -> sqlite3.Ro
 
 
 def insert_payment(
+    conn: sqlite3.Connection,
     *,
     run_id: int,
     invoice_number: str,
@@ -244,20 +276,11 @@ def insert_payment(
     idempotency_key: str,
     paid_at: str,
 ) -> int | None:
-    """None if the idempotency key was already used."""
-    try:
-        with transaction() as conn:
-            cur = conn.execute(
-                "INSERT INTO payments (run_id, invoice_number, invoice_key, vendor, amount_cents, currency, "
-                "approved_total_cents, idempotency_key, paid_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                (run_id, invoice_number, invoice_key, vendor, amount_cents, currency, approved_total_cents,
-                 idempotency_key, paid_at),
-            )  # fmt: skip
-            return int(cur.lastrowid or 0)
-    except sqlite3.IntegrityError:
-        return None
-
-
-def get_payment_by_key(idempotency_key: str) -> sqlite3.Row | None:
-    with transaction() as conn:
-        return conn.execute("SELECT * FROM payments WHERE idempotency_key = ?", (idempotency_key,)).fetchone()
+    """Inside the caller's write_lock(), after it checked that this idempotency key is unused."""
+    cur = conn.execute(
+        "INSERT INTO payments (run_id, invoice_number, invoice_key, vendor, amount_cents, currency, "
+        "approved_total_cents, idempotency_key, paid_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        (run_id, invoice_number, invoice_key, vendor, amount_cents, currency, approved_total_cents,
+         idempotency_key, paid_at),
+    )  # fmt: skip
+    return int(cur.lastrowid or 0)

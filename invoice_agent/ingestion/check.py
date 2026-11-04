@@ -1,8 +1,8 @@
 """Checks an extraction against its source document. Failures trigger an Intake retry.
 
-Only extraction errors are caught here: values that are not in the document (hallucinations)
-and dates that can't be parsed. Real errors in the document, like a wrong total, pass through
-for Validation to catch. Null fields are never a failure.
+Only extraction errors are caught here: values that are not in the document (hallucinations),
+including an invoice date that is neither a known date format nor copied from the document. Real errors
+in the document, like a wrong total, pass through for Validation to catch. Null fields are never a failure.
 """
 
 from invoice_agent.ingestion.normalize import normalize_currency, numbers_in, parse_date, squash, to_decimal
@@ -25,8 +25,9 @@ def check_extraction(invoice: Invoice, source: str) -> list[str]:
 
     text_missing("invoice_number", invoice.invoice_number)
     text_missing("vendor", invoice.vendor)
+    # A date the parser doesn't know is fine if it is copied as written: retrying can't change it.
     if invoice.invoice_date is not None and parse_date(invoice.invoice_date) is None:
-        problems.append(f"invoice_date {invoice.invoice_date!r} is not a date; copy the date exactly as written")
+        text_missing("invoice_date", invoice.invoice_date)
     currency = normalize_currency(invoice.currency)
     if invoice.currency and currency != "USD" and squash(currency) not in source_text and invoice.currency not in source:
         problems.append(f"currency {invoice.currency!r} does not appear in the document")

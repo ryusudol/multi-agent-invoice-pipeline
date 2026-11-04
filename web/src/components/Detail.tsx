@@ -88,6 +88,9 @@ function Summary({ run, queued, onSelect }: { run: RunDetail; queued: boolean; o
             {state.payment.previously_paid_cents > 0 && state.payment.status === "paid" && (
               <span className="text-muted"> (approved {money(state.payment.approved_total_cents, state.payment.currency)} minus {money(state.payment.previously_paid_cents, state.payment.currency)} already paid)</span>
             )}
+            {!!state.payment.overpaid_cents && (
+              <span className="text-warn-ink"> · earlier versions paid {money(state.payment.overpaid_cents, state.payment.currency)} more than this total; recover it from the vendor</span>
+            )}
           </Row>
         )}
         {run.status === "duplicate" && state.duplicate?.earlier_run_id && (

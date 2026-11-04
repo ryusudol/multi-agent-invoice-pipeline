@@ -9,9 +9,9 @@ from pydantic_ai import Agent, RunContext
 
 from invoice_agent import config, db
 from invoice_agent.events import EventSink, EventType
-from invoice_agent.ingestion.normalize import format_money, item_key, normalize_invoice_number
+from invoice_agent.ingestion.normalize import format_money, normalize_invoice_number
 from invoice_agent.models import Usage
-from invoice_agent.validation.rules import suggest
+from invoice_agent.validation.rules import catalog_sku, suggest
 
 # Resolved at run time, so importing agents never needs an API key. Tests swap it with Agent.override().
 MODEL = f"xai:{config.XAI_MODEL}"
@@ -65,11 +65,10 @@ def _catalog_entry(sku: str, row: Any) -> dict[str, Any]:
 
 
 def lookup_item(ctx: RunContext[AgentDeps], name: str) -> dict[str, Any]:
-    """Look up one inventory item by its exact catalog name (spaces are ignored). Returns stock and catalog price, or found=false."""
+    """Look up one inventory item by its exact catalog name (spaces and case are ignored). Returns stock and catalog price, or found=false."""
     catalog = ctx.deps.catalog
-    sku = item_key(name)
-    row = catalog.get(sku)
-    result = {"found": True, **_catalog_entry(sku, row)} if row is not None else {"found": False, "item": name}
+    sku = catalog_sku(name, catalog)
+    result = {"found": True, **_catalog_entry(sku, catalog[sku])} if sku is not None else {"found": False, "item": name}
     return _record(ctx, "lookup_item", {"name": name}, result)
 
 
@@ -87,11 +86,12 @@ def search_inventory(ctx: RunContext[AgentDeps], query: str) -> dict[str, Any]:
 def check_stock(ctx: RunContext[AgentDeps], item: str, quantity: float) -> dict[str, Any]:
     """Check whether the total quantity requested for a catalog item is available in stock."""
     catalog = ctx.deps.catalog
-    row = catalog.get(item_key(item))
-    if row is None:
+    sku = catalog_sku(item, catalog)
+    if sku is None:
         result: dict[str, Any] = {"found": False, "item": item}
     else:
-        result = {"found": True, "item": item_key(item), "stock": row["stock"], "sufficient": quantity <= row["stock"]}
+        stock = catalog[sku]["stock"]
+        result = {"found": True, "item": sku, "stock": stock, "sufficient": quantity <= stock}
     return _record(ctx, "check_stock", {"item": item, "quantity": quantity}, result)
 
 
