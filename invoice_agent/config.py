@@ -15,6 +15,8 @@ SAMPLE_DIRS = (ROOT / "data" / "invoices", ROOT / "data" / "invoices_extra")
 SUPPORTED_SUFFIXES = (".txt", ".json", ".csv", ".xml", ".pdf")
 
 XAI_MODEL = os.getenv("XAI_MODEL") or "grok-4.7"
+# Extraction copies values and needs no reasoning, so Intake runs a lighter model with reasoning off.
+XAI_INTAKE_MODEL = os.getenv("XAI_INTAKE_MODEL") or "grok-4.3"
 AGENT_TIMEOUT_SECONDS = 180
 
 # Invoices over $10K get strict review.

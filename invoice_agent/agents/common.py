@@ -15,6 +15,7 @@ from invoice_agent.validation.rules import catalog_sku, suggest
 
 # Resolved at run time, so importing agents never needs an API key. Tests swap it with Agent.override().
 MODEL = f"xai:{config.XAI_MODEL}"
+INTAKE_MODEL = f"xai:{config.XAI_INTAKE_MODEL}"
 
 
 @dataclass

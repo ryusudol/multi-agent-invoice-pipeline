@@ -10,7 +10,7 @@ You need Python 3.14, [uv](https://docs.astral.sh/uv/), and an xAI API key.
 
 ```bash
 uv sync
-cp .env.example .env    # set XAI_API_KEY (XAI_MODEL is optional, default grok-4.7)
+cp .env.example .env    # set XAI_API_KEY (optional: XAI_MODEL, default grok-4.7; XAI_INTAKE_MODEL, default grok-4.3)
 ```
 
 ### Dashboard

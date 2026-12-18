@@ -6,7 +6,7 @@ Multi-Agent Invoice Pipeline: Grok agents extract, validate, and approve invoice
 
 ## Commands
 
-Python 3.14 with uv. Grok is reached through Pydantic AI; `XAI_API_KEY` (and optionally `XAI_MODEL`) go in `.env` (`cp .env.example .env`). The CLI exits if the key is missing.
+Python 3.14 with uv. Grok is reached through Pydantic AI; `XAI_API_KEY` (and optionally `XAI_MODEL` and `XAI_INTAKE_MODEL`) go in `.env` (`cp .env.example .env`). The CLI exits if the key is missing.
 
 ```bash
 uv sync
@@ -40,7 +40,7 @@ npm run build   # tsc --noEmit, then writes web/dist
 
 **Orchestrator (`invoice_agent/orchestrator.py`).** A typed state machine: a `Stage` enum, a `TRANSITIONS` table keyed by `(stage, condition)`, and a `HANDLERS` dict. Each handler mutates `RunState` and returns `(condition, one-line summary)`. Any exception sends the run to `FAILED`. `RunState` is saved to the `runs` table before every stage. A run that stops at `needs_review` can therefore be resumed by `resolve_review()` from another process (CLI prompt or dashboard). `run_pipeline()` and `resolve_review()` are the only two entry points, and both `main.py` and `api/app.py` use them. To add a stage, add a `Stage` member, a handler, and its transitions. A run with no new event for `STALE_RUN_MINUTES` (its process died) is cleaned up by `recover_stale_runs()` at the start of each run, each review, and API startup: it fails, or goes back to needs_review if a review claim never continued. Only stale runs are touched, because the CLI and API share the database. Queued runs (the API's, waiting for its worker; CLI runs start at `load`) have no events, so stale recovery skips them; `fail_queued_runs()` fails them when the server stops and, at API startup, those a killed server left. This assumes one API server per database.
 
-**Agents (`invoice_agent/agents/`).** Four Pydantic AI agents: intake, validation (with read-only inventory tools), VP, and critic. All use `MODEL = "xai:<XAI_MODEL>"` with `defer_model_check=True`, so importing them needs no key. Always call them through `common.run_agent`, which adds token usage to the run and emits an `agent_output` event. The approval critique loop runs `MAX_CRITIQUE_ROUNDS` rounds in strict mode and 1 round otherwise. If the VP and critic never agree, the run escalates to needs_review.
+**Agents (`invoice_agent/agents/`).** Four Pydantic AI agents: intake, validation (with read-only inventory tools), VP, and critic. Validation, VP, and critic use `MODEL = "xai:<XAI_MODEL>"` (default grok-4.7). Intake uses `INTAKE_MODEL = "xai:<XAI_INTAKE_MODEL>"` (default grok-4.3) with reasoning off, since extraction only copies values and `check_extraction` catches values not in the source. All set `defer_model_check=True`, so importing them needs no key. Always call them through `common.run_agent`, which adds token usage to the run and emits an `agent_output` event. The approval critique loop runs `MAX_CRITIQUE_ROUNDS` rounds in strict mode and 1 round otherwise. If the VP and critic never agree, the run escalates to needs_review.
 
 **Events and persistence.** `EventSink.emit` writes every event to the SQLite `events` table and to `logs/pipeline.jsonl`; tracebacks go to `logs/errors.log`. The dashboard's trace view is built from these events, and so are the test fixtures. `inventory.db` sits at the repo root. It is created and seeded on first run and opened in WAL mode, so the CLI and API can share it. Money is stored as integer cents. The invoice's stated amounts and the code's computed amounts are kept as separate fields.
 

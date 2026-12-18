@@ -3,7 +3,7 @@
 from pydantic_ai import Agent, ModelRetry, RunContext
 
 from invoice_agent import config
-from invoice_agent.agents.common import MODEL, AgentDeps, run_agent
+from invoice_agent.agents.common import INTAKE_MODEL, AgentDeps, run_agent
 from invoice_agent.events import EventType
 from invoice_agent.ingestion.check import check_extraction, retry_message
 from invoice_agent.models import Invoice, Usage
@@ -31,12 +31,14 @@ Rules:
 """
 
 intake_agent = Agent(
-    MODEL,
+    INTAKE_MODEL,
     name="intake",
     deps_type=AgentDeps,
     output_type=Invoice,
     instructions=INSTRUCTIONS,
     retries={"output": config.EXTRACTION_RETRIES},
+    # On a model that cannot turn reasoning off, Pydantic AI uses its lowest effort instead.
+    model_settings={"thinking": False},
     defer_model_check=True,
 )
 
