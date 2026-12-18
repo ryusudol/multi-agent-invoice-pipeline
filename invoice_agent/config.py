@@ -17,7 +17,14 @@ SUPPORTED_SUFFIXES = (".txt", ".json", ".csv", ".xml", ".pdf")
 XAI_MODEL = os.getenv("XAI_MODEL") or "grok-4.7"
 # Extraction copies values and needs no reasoning, so Intake runs a lighter model with reasoning off.
 XAI_INTAKE_MODEL = os.getenv("XAI_INTAKE_MODEL") or "grok-4.3"
+# One Grok request. 99% of successful requests take under 45s, while a stalled one rarely comes back,
+# so a request is cut off here and the agent run is tried again.
+AGENT_REQUEST_TIMEOUT_SECONDS = 60
+# One agent run, which makes several requests. The critic has taken up to 141s.
 AGENT_TIMEOUT_SECONDS = 180
+# Tries per agent call when Grok stalls or fails on its side (a 5xx or a dropped connection).
+AGENT_ATTEMPTS = 3
+AGENT_RETRY_DELAY_SECONDS = 2
 
 # Invoices over $10K get strict review.
 STRICT_REVIEW_THRESHOLD_CENTS = 10_000_00

@@ -21,6 +21,7 @@ class EventType(StrEnum):
     TRANSITION = "transition"
     EXTRACTION_RETRY = "extraction_retry"
     TOOL_CALL = "tool_call"
+    AGENT_RETRY = "agent_retry"
     AGENT_OUTPUT = "agent_output"
     MATCH_OVERRIDE = "match_override"
     FINDING = "finding"

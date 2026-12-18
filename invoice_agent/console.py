@@ -65,7 +65,7 @@ class LiveReporter:
                 self._spin(f"{STAGE_ACTIVE.get(event.stage, label)}…")
             case EventType.STAGE_COMPLETED:
                 self._print(f"  [green]✓[/green] [bold]{label:<16}[/bold] {_escape(event.message)}")
-            case EventType.EXTRACTION_RETRY:
+            case EventType.EXTRACTION_RETRY | EventType.AGENT_RETRY:
                 self._print(f"  [yellow]↻[/yellow] {_escape(event.message)}")
             case EventType.CRITIQUE:
                 mark = "[green]⇄[/green]" if event.payload.get("agrees") else "[yellow]⇄[/yellow]"

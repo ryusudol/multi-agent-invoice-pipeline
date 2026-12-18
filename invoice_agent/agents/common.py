@@ -1,11 +1,21 @@
 """Shared agent plumbing: dependencies, read-only tools, and a runner that records output and usage."""
 
 import json
+import time
 from dataclasses import dataclass, field
+from functools import cache
 from typing import Any
 
 from pydantic import BaseModel
 from pydantic_ai import Agent, RunContext
+from pydantic_ai.exceptions import (
+    ModelConnectionError,
+    ModelServerError,
+    ModelUnavailableError,
+    RunTimedOut,
+)
+from pydantic_ai.models.xai import XaiModel
+from pydantic_ai.providers.xai import XaiProvider
 
 from invoice_agent import config, db
 from invoice_agent.events import EventSink, EventType
@@ -26,8 +36,47 @@ class AgentDeps:
     catalog: dict[str, Any] = field(default_factory=dict)
 
 
+# Failures on Grok's side that a fresh attempt can get past. A rejected request (bad key, bad schema) is not here.
+# A request past its deadline raises ModelTimeoutError, a ModelConnectionError.
+TRANSIENT_ERRORS = (RunTimedOut, ModelServerError, ModelUnavailableError, ModelConnectionError)
+
+
+@cache
+def _xai_model(name: str) -> XaiModel:
+    """Grok model whose client gives up on one request after AGENT_REQUEST_TIMEOUT_SECONDS (a gRPC deadline).
+
+    Not ModelSettings['request_timeout']: it cancels the gRPC call, which then raises a bare CancelledError that
+    ends the whole run instead of a ModelRequestTimeout that can be retried.
+    """
+    return XaiModel(name, provider=XaiProvider(api_key=config.xai_api_key(), timeout=config.AGENT_REQUEST_TIMEOUT_SECONDS))
+
+
+def live_model(agent: Agent[AgentDeps, Any]) -> XaiModel | None:
+    """The agent's Grok model with a request deadline, or None without a key (tests override the model anyway)."""
+    name = agent.model
+    if isinstance(name, str) and name.startswith("xai:") and config.xai_api_key():
+        return _xai_model(name.removeprefix("xai:"))
+    return None
+
+
 def run_agent[T: BaseModel](agent: Agent[AgentDeps, T], prompt: str, deps: AgentDeps, usage: Usage) -> T:
-    result = agent.run_sync(prompt, deps=deps, timeout=config.AGENT_TIMEOUT_SECONDS)
+    model = live_model(agent)
+    for attempt in range(1, config.AGENT_ATTEMPTS + 1):
+        try:
+            result = agent.run_sync(prompt, deps=deps, model=model, timeout=config.AGENT_TIMEOUT_SECONDS)
+            break
+        except TRANSIENT_ERRORS as exc:
+            if attempt == config.AGENT_ATTEMPTS:
+                raise
+            deps.sink.emit(
+                deps.stage,
+                EventType.AGENT_RETRY,
+                f"{agent.name} agent try {attempt} of {config.AGENT_ATTEMPTS} failed ({type(exc).__name__}); trying again",
+                agent=agent.name,
+                attempt=attempt,
+                error=str(exc)[:500],
+            )
+            time.sleep(config.AGENT_RETRY_DELAY_SECONDS * attempt)
     run_usage = result.usage
     used = Usage(
         requests=run_usage.requests,

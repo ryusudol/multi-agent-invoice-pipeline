@@ -393,6 +393,7 @@ function EventText({ event: e }: { event: PipelineEvent }) {
 function dot(e: PipelineEvent): string {
   if (e.type === "error") return "bg-serious";
   if (e.type === "critique") return e.payload.agrees ? "bg-good" : "bg-warn";
+  if (e.type === "agent_retry") return "bg-warn";
   if (["decision", "payment", "rejection", "review_resolved"].includes(e.type)) return "bg-ink";
   return "bg-line-strong";
 }
