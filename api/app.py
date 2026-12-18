@@ -21,7 +21,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
 from invoice_agent import config, db
-from invoice_agent.events import PipelineEvent, now_iso
+from invoice_agent.events import PipelineEvent
 from invoice_agent.ingestion.loader import is_invoice
 from invoice_agent.ingestion.normalize import due_date_text, normalize_invoice_number
 from invoice_agent.models import FindingCode, PolicyMode, RunStatus, Severity
@@ -29,13 +29,16 @@ from invoice_agent.orchestrator import (
     ReviewError,
     RunState,
     Stage,
+    Superseded,
     create_run,
     due_on_approval,
+    fail_queued_runs,
     load_state,
     recover_stale_runs,
     resolve_review,
     run_pipeline,
     state_from_row,
+    superseded_by,
 )
 from invoice_agent.payment import payment_note
 
@@ -63,16 +66,13 @@ class Worker:
         """Finish the run in flight; fail the queued ones so they don't show as queued forever."""
         queued = [run_id for future, run_id in list(self.pending.items()) if future.cancel()]
         self.pool.shutdown(wait=True)
-        for run_id in queued:
-            db.update_run(
-                run_id, status=RunStatus.FAILED.value, stage=Stage.FAILED.value,
-                error="The server stopped before this run started", finished_at=now_iso(),
-            )  # fmt: skip
+        fail_queued_runs("The server stopped before this run started", queued)
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     recover_stale_runs()  # runs a killed server left behind
+    fail_queued_runs("The server stopped before this run started")  # its queue died with it
     app.state.worker = Worker()
     yield
     app.state.worker.stop()
@@ -107,6 +107,7 @@ class RunDetail(RunSummary):
     state: RunState
     due_date: str | None  # ISO when it parses, like the CLI card
     due_on_approval_cents: int | None
+    superseded_by: Superseded | None  # a newer version is paid or open, so this one can only be rejected
     events: list[Event]
 
 
@@ -183,10 +184,18 @@ def summarize(state: RunState) -> RunSummary:
 
 
 def detail(state: RunState) -> RunDetail:
-    due = due_on_approval(state) if state.status == RunStatus.NEEDS_REVIEW else None
+    waiting = state.status == RunStatus.NEEDS_REVIEW
+    due = due_on_approval(state) if waiting else None
     events = [Event.model_validate({**e, "payload": json.loads(e["payload"])}) for e in map(dict, db.list_events(state.run_id))]
     due_date = due_date_text(state.invoice.due_date) if state.invoice else None
-    return RunDetail(**summarize(state).model_dump(), state=state, due_date=due_date, due_on_approval_cents=due, events=events)
+    return RunDetail(
+        **summarize(state).model_dump(),
+        state=state,
+        due_date=due_date,
+        due_on_approval_cents=due,
+        superseded_by=superseded_by(state) if waiting else None,
+        events=events,
+    )
 
 
 def sample_paths() -> dict[str, Path]:

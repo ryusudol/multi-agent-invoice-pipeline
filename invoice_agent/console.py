@@ -13,7 +13,7 @@ from rich.text import Text
 from invoice_agent.events import EventType, PipelineEvent
 from invoice_agent.ingestion.normalize import due_date_text, format_money
 from invoice_agent.models import Outcome, RunStatus, Severity, Usage
-from invoice_agent.orchestrator import RunState, due_on_approval
+from invoice_agent.orchestrator import RunState, due_on_approval, superseded_by
 from invoice_agent.payment import payment_note
 
 STATUS_STYLE = {
@@ -263,7 +263,11 @@ def ask_review(console: Console, state: RunState) -> tuple[Outcome, str] | None:
     for reason in state.decision.reasons if state.decision else []:
         reasons.add_row("•", Text(reason))
     console.print(reasons)
-    choice = Prompt.ask("Decision", choices=["approve", "reject", "skip"], default="skip", console=console)
+    newer = superseded_by(state)
+    if newer:
+        console.print(f"[yellow]{newer.message}[/yellow]", highlight=False)
+    choices = ["reject", "skip"] if newer else ["approve", "reject", "skip"]
+    choice = Prompt.ask("Decision", choices=choices, default="skip", console=console)
     if choice == "skip":
         return None
     comment = Prompt.ask("Comment", default="", console=console)

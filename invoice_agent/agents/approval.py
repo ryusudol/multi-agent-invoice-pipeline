@@ -23,6 +23,7 @@ from invoice_agent.models import (
     Usage,
     ValidationReport,
 )
+from invoice_agent.validation.rules import discount_cents
 
 THRESHOLD = format_money(config.STRICT_REVIEW_THRESHOLD_CENTS)
 
@@ -32,11 +33,11 @@ you write the approval decision and its rationale for the accounts-payable team.
 
 Policy (enforced by code; you cannot override it):
 - Any error-level finding: reject.
-- Non-USD currency, a price above catalog, a revised invoice, or an invoice-number conflict: a human
-  must review it (needs_review).
-- Total over {THRESHOLD}, or risk signals: strict review. You choose approve, reject, or needs_review,
-  and you must address every checklist item with evidence. Risk signals are warnings: one never blocks
-  payment on its own. Escalate or reject only when the case file or your tool results corroborate it
+- Non-USD currency, a price above catalog, a revised invoice (or a number that may be one), or an
+  invoice-number conflict: a human must review it (needs_review).
+- Total over {THRESHOLD}, risk signals, or a due-date finding: strict review. You choose approve, reject,
+  or needs_review, and you must address every checklist item with evidence. Risk signals and due-date
+  findings are warnings: one never blocks payment on its own. Escalate or reject only when the case file or your tool results corroborate it
   (for example, invoice history shows another vendor for this number, or the document asks to redirect
   payment); otherwise say why it does not change the decision.
 - Otherwise: approve, unless you find a concrete problem in the evidence; then choose needs_review.
@@ -89,13 +90,14 @@ def _amount_rows(invoice: Invoice, report: ValidationReport) -> list[str]:
     rate = f" (rate {invoice.stated_tax_rate:.2%})" if invoice.stated_tax_rate is not None else " (no rate stated)"
     rows = [
         ("Subtotal", cents(invoice.stated_subtotal), computed.subtotal_cents),
+        ("Discount", cents(invoice.stated_discount), discount_cents(invoice) if invoice.stated_discount is not None else None),
         (f"Tax{rate}", cents(invoice.stated_tax_amount), computed.tax_cents),
         ("Shipping", cents(invoice.stated_shipping), cents(invoice.stated_shipping)),
         ("Total", cents(invoice.stated_total), computed.total_cents),
     ]
     out = ["Amounts (stated on invoice / computed by code):"]
     for label, stated, calc in rows:
-        if stated is None and (calc is None or label == "Shipping"):
+        if stated is None and (calc is None or label in ("Shipping", "Discount")):
             continue
         out.append(f"  {label}: {format_money(stated, currency)} / {format_money(calc, currency)}")
     return out
@@ -160,7 +162,9 @@ def _enforce(draft: ApprovalDraft, policy: PolicyResult, deps: AgentDeps) -> App
         drafted=draft.decision,
         enforced=allowed_outcome,
     )
-    return draft.model_copy(update={"decision": allowed_outcome})
+    # The rationale argued for the drafted outcome; say so, so it never reads as the reason for the enforced one.
+    rationale = f"Policy sets {allowed_outcome}; the VP drafted {draft.decision}: {draft.rationale}"
+    return draft.model_copy(update={"decision": allowed_outcome, "rationale": rationale})
 
 
 def decide(invoice: Invoice, report: ValidationReport, policy: PolicyResult, deps: AgentDeps, usage: Usage) -> Decision:

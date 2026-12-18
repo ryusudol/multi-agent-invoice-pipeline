@@ -1,9 +1,11 @@
 """Deterministic validation rules. Code decides; the Validation agent's matches are only a proposal."""
 
 import difflib
+import re
 import sqlite3
 from collections import defaultdict
 from collections.abc import Mapping
+from datetime import timedelta
 from decimal import Decimal
 from typing import Any
 
@@ -15,6 +17,7 @@ from invoice_agent.ingestion.normalize import (
     normalize_currency,
     normalize_invoice_number,
     normalize_vendor,
+    parse_date,
     round_cents,
     split_parenthetical,
     to_decimal,
@@ -65,18 +68,25 @@ def _tax_from_rate(subtotal_cents: int, rate: float) -> int:
     return round_cents(Decimal(subtotal_cents) * to_decimal(rate))
 
 
+def discount_cents(invoice: Invoice) -> int:
+    """Always subtracted, whichever sign the document (or the extraction) wrote it with."""
+    return abs(cents(invoice.stated_discount) or 0)
+
+
 def compute_totals(invoice: Invoice) -> ComputedTotals:
+    """Total = subtotal - discount + tax + shipping. A tax rate applies to the discounted subtotal."""
     line_amounts = [_line_cents(item.quantity, item.unit_price) for item in invoice.line_items]
     complete = bool(line_amounts) and all(amount is not None for amount in line_amounts)
     subtotal = sum(a for a in line_amounts if a is not None) if complete else None
+    taxable = subtotal - discount_cents(invoice) if subtotal is not None else None
     tax: int | None = None
     if invoice.stated_tax_amount is not None:
         tax = cents(invoice.stated_tax_amount)
-    elif invoice.stated_tax_rate is not None and subtotal is not None:
-        tax = _tax_from_rate(subtotal, invoice.stated_tax_rate)
+    elif invoice.stated_tax_rate is not None and taxable is not None:
+        tax = _tax_from_rate(taxable, invoice.stated_tax_rate)
     total = None
-    if subtotal is not None:
-        total = subtotal + (tax or 0) + (cents(invoice.stated_shipping) or 0)
+    if taxable is not None:
+        total = taxable + (tax or 0) + (cents(invoice.stated_shipping) or 0)
     stated_total = cents(invoice.stated_total)
     return ComputedTotals(
         line_amounts_cents=line_amounts,
@@ -121,6 +131,15 @@ def check_quantities_and_prices(invoice: Invoice) -> list[Finding]:
                 _error(
                     FindingCode.INVALID_QUANTITY,
                     f"{item.description} has invalid quantity {item.quantity:g}",
+                    n,
+                    quantity=item.quantity,
+                )
+            )
+        elif not float(item.quantity).is_integer():
+            findings.append(
+                _error(
+                    FindingCode.INVALID_QUANTITY,
+                    f"{item.description} has fractional quantity {item.quantity:g}; items are counted in whole units",
                     n,
                     quantity=item.quantity,
                 )
@@ -190,9 +209,65 @@ def check_arithmetic(invoice: Invoice, totals: ComputedTotals, currency: str) ->
         mismatch(f"{item.description} amount", cents(item.stated_amount), computed, n, field="line_amount")
     mismatch("Subtotal", cents(invoice.stated_subtotal), totals.subtotal_cents)
     if invoice.stated_tax_rate is not None and invoice.stated_tax_amount is not None and totals.subtotal_cents is not None:
-        mismatch("Tax", cents(invoice.stated_tax_amount), _tax_from_rate(totals.subtotal_cents, invoice.stated_tax_rate))
+        taxable = totals.subtotal_cents - discount_cents(invoice)
+        mismatch("Tax", cents(invoice.stated_tax_amount), _tax_from_rate(taxable, invoice.stated_tax_rate))
     mismatch("Total", cents(invoice.stated_total), totals.total_cents)
     return findings
+
+
+def check_discount(invoice: Invoice, totals: ComputedTotals, currency: str) -> list[Finding]:
+    discount, subtotal = discount_cents(invoice), totals.subtotal_cents
+    if discount == 0 or subtotal is None or discount < subtotal:
+        return []
+    return [
+        _error(
+            FindingCode.INVALID_DISCOUNT,
+            f"Discount {format_money(discount, currency)} is not less than the subtotal {format_money(subtotal, currency)}",
+            discount_cents=discount,
+            subtotal_cents=subtotal,
+        )
+    ]
+
+
+_NET_TERMS = re.compile(r"\bnet\s*(\d+)\b", re.IGNORECASE)
+
+
+def check_due_date(invoice: Invoice) -> list[Finding]:
+    """A due date that is not a date, comes before the invoice date, or comes well before the Net terms
+    is a pressure tactic worth a strict review. A due date later than the terms is the vendor's loss."""
+    if invoice.due_date is None:
+        return []
+    due = parse_date(invoice.due_date)
+    if due is None:
+        return [_warning(FindingCode.DUE_DATE, f"Due date '{invoice.due_date}' is not a date", due_date=invoice.due_date)]
+    issued = parse_date(invoice.invoice_date)
+    if issued is None:
+        return []
+    if due < issued:
+        return [
+            _warning(
+                FindingCode.DUE_DATE,
+                f"Due date {due.isoformat()} is before the invoice date {issued.isoformat()}",
+                due_date=due.isoformat(),
+                invoice_date=issued.isoformat(),
+            )
+        ]
+    terms = _NET_TERMS.search(invoice.payment_terms or "")
+    if terms is None:
+        return []
+    net_days, days = int(terms.group(1)), (due - issued).days
+    if issued + timedelta(days=net_days - config.DUE_DATE_TOLERANCE_DAYS) <= due:
+        return []
+    return [
+        _warning(
+            FindingCode.DUE_DATE,
+            f"Due date {due.isoformat()} is {days} day{'s' * (days != 1)} after the invoice date, "
+            f"but the terms say Net {net_days}",
+            due_date=due.isoformat(),
+            invoice_date=issued.isoformat(),
+            net_days=net_days,
+        )
+    ]
 
 
 def check_prices(lines: list[LineCheck], invoice: Invoice, catalog: Catalog, currency: str) -> list[Finding]:
@@ -253,8 +328,10 @@ def run_rules(invoice: Invoice, lines: list[LineCheck], catalog: Catalog) -> tup
         *check_quantities_and_prices(invoice),
         *check_items_and_stock(lines, invoice, catalog),
         *check_arithmetic(invoice, totals, currency),
+        *check_discount(invoice, totals, currency),
         *check_prices(lines, invoice, catalog, currency),
         *check_currency(invoice),
+        *check_due_date(invoice),
         *risk_findings(invoice),
     ]
     return findings, totals

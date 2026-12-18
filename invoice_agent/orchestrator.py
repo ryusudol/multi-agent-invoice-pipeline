@@ -124,7 +124,29 @@ class RunState(BaseModel):
 def due_on_approval(state: RunState) -> int | None:
     """What approving would pay right now: the total minus earlier payments for the same invoice key."""
     total = state.total_cents
-    return amount_due(state.identity.key, total) if state.identity and total is not None else total
+    return amount_due(state.identity.key, total, state.run_id) if state.identity and total is not None else total
+
+
+class Superseded(BaseModel):
+    run_id: int
+    file: str
+    status: RunStatus
+
+    @property
+    def message(self) -> str:
+        return (
+            f"A newer version of this invoice, {self.file} (run #{self.run_id}), is {self.status.replace('_', ' ')}. "
+            "This version can only be rejected; review the newer one."
+        )
+
+
+def superseded_by(state: RunState) -> Superseded | None:
+    """A later version of the same invoice that is paid or still open. Approving this older version would
+    either pay for a version the vendor replaced or report a false overpayment."""
+    if state.identity is None:
+        return None
+    row = db.newer_version(state.identity.key, state.run_id)
+    return Superseded(run_id=row["id"], file=Path(row["source_file"]).name, status=row["status"]) if row else None
 
 
 class ReviewError(ValueError):
@@ -218,15 +240,20 @@ def _extract(state: RunState, sink: EventSink) -> tuple[str, str]:
 def _check_duplicate(state: RunState, sink: EventSink) -> tuple[str, str]:
     assert state.invoice is not None
     state.identity = identify(state.invoice)
-    earlier = db.earlier_runs(state.identity.number, state.run_id) if state.identity else []
+    earlier, related = [], []
+    if state.identity:
+        earlier = db.earlier_runs(state.identity.number, state.run_id)
+        vendor_key = state.identity.key.split("/", 1)[1]
+        if vendor_key:
+            related = db.earlier_vendor_runs(vendor_key, state.identity.number, state.run_id)
     verdict = compare(
-        state.identity, state.invoice, earlier, lambda row: Invoice.model_validate_json(row["extraction_json"])
+        state.identity, state.invoice, earlier, lambda row: Invoice.model_validate_json(row["extraction_json"]), related
     )
     state.duplicate = verdict
     if verdict.kind == "identical":
         sink.emit(Stage.CHECK_DUPLICATE, EventType.DUPLICATE, verdict.message, earlier_run_id=verdict.earlier_run_id)
         return "identical", verdict.message
-    if verdict.kind in ("revised", "vendor_conflict"):
+    if verdict.kind in ("revised", "possible_revision", "vendor_conflict"):
         return "conflict", verdict.message
     return "new", verdict.message
 
@@ -411,14 +438,26 @@ def recover_stale_runs() -> list[int]:
 
 
 def create_run(path: str | Path) -> int:
-    """Register a run before it starts, so the API can hand back its id while it is queued."""
+    """Register a run before it starts, so the API can hand back its id while it is queued. Only the API
+    queues runs; the CLI starts its runs at load, so failing queued runs never touches a CLI run."""
     return db.create_run(str(path), now_iso())
+
+
+def fail_queued_runs(error: str, run_ids: list[int] | None = None) -> list[int]:
+    """Fail queued runs that will never start: the given ones, or every queued run. At API startup every
+    queued run was left by an earlier server (one server per database), whose queue died with it."""
+    failed = []
+    for run_id in db.queued_runs() if run_ids is None else run_ids:
+        db.update_run(run_id, status=RunStatus.FAILED.value, stage=Stage.FAILED.value, error=error, finished_at=now_iso())
+        EventSink(run_id).emit(Stage.QUEUED, EventType.ERROR, error)
+        failed.append(run_id)
+    return failed
 
 
 def run_pipeline(path: str | Path, on_event: EventCallback | None = None, run_id: int | None = None) -> RunState:
     path = Path(path)
     recover_stale_runs()
-    run_id = run_id or create_run(path)
+    run_id = run_id or db.create_run(str(path), now_iso(), stage=Stage.LOAD)
     row = db.get_run(run_id)
     assert row is not None
     state = RunState(run_id=run_id, source_file=str(path), started_at=row["started_at"])
@@ -436,8 +475,12 @@ def resolve_review(
         raise ReviewError("A review decision must be approve or reject")
     recover_stale_runs()
     state = load_state(run_id)
-    if state.status != RunStatus.NEEDS_REVIEW or not db.claim_review(run_id):
+    if state.status != RunStatus.NEEDS_REVIEW:
         raise ReviewError(f"Run #{run_id} is {state.status}, not waiting for review")
+    if outcome == Outcome.APPROVE and (newer := superseded_by(state)):
+        raise ReviewError(newer.message)
+    if not db.claim_review(run_id):
+        raise ReviewError(f"Run #{run_id} is no longer waiting for review")
 
     review = HumanReview(outcome=outcome, comment=comment, reviewer=reviewer, reviewed_at=now_iso())
     assert state.decision is not None

@@ -3,8 +3,17 @@
 import pytest
 
 from invoice_agent import config, db
-from invoice_agent.models import Outcome, PolicyMode, RunStatus
-from invoice_agent.orchestrator import ReviewError, load_state, resolve_review, run_pipeline
+from invoice_agent.models import FindingCode, Outcome, PolicyMode, RunStatus
+from invoice_agent.orchestrator import (
+    ReviewError,
+    Stage,
+    create_run,
+    fail_queued_runs,
+    load_state,
+    resolve_review,
+    run_pipeline,
+    superseded_by,
+)
 
 from .scripted import ScriptedModels
 
@@ -132,6 +141,8 @@ def test_llm_cannot_approve_a_policy_rejection(scripted):
     assert state.decision.decided_by == "policy"
     assert "policy_override" in event_types(state.run_id)
     assert state.payment is None
+    # The VP's text argued for approval; the record says so instead of passing it off as the rejection's reason.
+    assert state.decision.rationale == "Policy sets reject; the VP drafted approve: Evidence supports this."
 
 
 def test_wrong_agent_match_is_blocked(scripted):
@@ -289,3 +300,95 @@ def test_claimed_review_that_never_continued_can_be_reviewed_again(scripted):
     backdate(run_id)
     state = resolve_review(run_id, "approve", "Rush order agreed by phone")
     assert state.status == RunStatus.PAID
+
+
+def variant(tmp_path, name: str, source: str, *replacements: tuple[str, str]):
+    """A copy of a sample with some text changed, so the extraction check finds the changed values."""
+    text = (INVOICES / source).read_text()
+    for old, new in replacements:
+        assert old in text
+        text = text.replace(old, new)
+    path = tmp_path / name
+    path.write_text(text)
+    return path
+
+
+# The vendor drops the shipping charge: same number, new content, so a revision waiting for review too.
+NO_SHIPPING = {"stated_shipping": None, "stated_total": 7035.0}
+NO_SHIPPING_TEXT = (("                               Shipping:       $150.00\n", ""), ("$7,185.00", "$7,035.00"))
+
+
+def needs_review_1010(scripted, path=INVOICES / "invoice_1010.txt", **overrides):
+    scripted.load({"intake": [{**INTAKE_1010, **overrides}], "validation": [matching("WidgetA", "WidgetB", "GadgetX", "WidgetA")], "vp": [vp("needs_review")], "critic": [AGREE]})
+    state = run_pipeline(path)
+    assert state.status == RunStatus.NEEDS_REVIEW, state.error
+    return state
+
+
+def test_older_version_cannot_be_approved_while_a_newer_one_is_open(scripted, tmp_path):
+    older = needs_review_1010(scripted)
+    newer = needs_review_1010(scripted, variant(tmp_path, "invoice_1010_r1.txt", "invoice_1010.txt", *NO_SHIPPING_TEXT), **NO_SHIPPING)
+    assert FindingCode.REVISED_INVOICE in {f.code for f in newer.validation.findings}
+
+    blocked = superseded_by(load_state(older.run_id))
+    assert (blocked.run_id, blocked.status) == (newer.run_id, RunStatus.NEEDS_REVIEW)
+    with pytest.raises(ReviewError, match="can only be rejected"):
+        resolve_review(older.run_id, "approve", "")
+    assert load_state(older.run_id).status == RunStatus.NEEDS_REVIEW  # not claimed by the refused approval
+
+    paid = resolve_review(newer.run_id, "approve", "")
+    assert (paid.status, paid.payment.amount_cents) == (RunStatus.PAID, 703500)
+    with pytest.raises(ReviewError, match="is paid"):
+        resolve_review(older.run_id, "approve", "")
+    assert resolve_review(older.run_id, "reject", "Replaced by the newer version").status == RunStatus.REJECTED
+
+
+def test_older_version_can_be_approved_once_the_newer_one_is_rejected(scripted, tmp_path):
+    older = needs_review_1010(scripted)
+    newer = needs_review_1010(scripted, variant(tmp_path, "invoice_1010_r1.txt", "invoice_1010.txt", *NO_SHIPPING_TEXT), **NO_SHIPPING)
+    resolve_review(newer.run_id, "reject", "Shipping was agreed")
+    assert superseded_by(load_state(older.run_id)) is None
+    assert resolve_review(older.run_id, "approve", "").payment.amount_cents == 718500
+
+
+def test_revision_written_into_the_number_pays_only_the_difference(scripted, tmp_path):
+    scripted.load(SCRIPT_1001)
+    assert run_pipeline(INVOICES / "invoice_1001.txt").status == RunStatus.PAID
+    path = variant(
+        tmp_path, "invoice_1001_r1.txt", "invoice_1001.txt",
+        ("INV-1001", "INV-1001-R1"), ("qty: 10", "qty: 12"), ("$5,000.00", "$5,500.00"),
+    )  # fmt: skip
+    revised = intake(
+        invoice_number="INV-1001-R1",
+        line_items=lines(("WidgetA", 12, 250.0), ("WidgetB", 5, 500.0)),
+        stated_subtotal=5500.0,
+        stated_total=5500.0,
+    )
+    scripted.load({"intake": [revised], "validation": [matching("WidgetA", "WidgetB")], "vp": [vp("needs_review")], "critic": [AGREE]})
+    state = run_pipeline(path)
+    assert state.status == RunStatus.NEEDS_REVIEW
+    assert state.identity.number == "INV-1001"
+    assert FindingCode.REVISED_INVOICE in {f.code for f in state.validation.findings}
+    assert resolve_review(state.run_id, "approve", "").payment.amount_cents == 50000
+
+
+def test_suffixed_number_needs_a_human(scripted, tmp_path):
+    scripted.load(SCRIPT_1001)
+    run_pipeline(INVOICES / "invoice_1001.txt")
+    scripted.load({"intake": [intake(invoice_number="INV-1001A")], "validation": [matching("WidgetA", "WidgetB")], "vp": [vp()], "critic": [AGREE]})
+    state = run_pipeline(variant(tmp_path, "invoice_1001a.txt", "invoice_1001.txt", ("INV-1001", "INV-1001A")))
+    assert state.status == RunStatus.NEEDS_REVIEW
+    assert state.duplicate.kind == "possible_revision"
+    assert state.policy.mode == PolicyMode.HUMAN_REVIEW
+
+
+def test_cli_runs_start_at_load_and_only_queued_runs_are_failed(scripted):
+    queued = create_run(INVOICES / "invoice_1001.txt")  # registered by the API, never started
+    scripted.load(SCRIPT_1001)
+    cli = run_pipeline(INVOICES / "invoice_1001.txt")
+    assert [row["stage"] for row in db.list_events(cli.run_id)][:1] == [Stage.LOAD]
+    assert fail_queued_runs("The server stopped before this run started") == [queued]
+    failed = load_state(queued)
+    assert (failed.status, failed.stage, failed.error) == (RunStatus.FAILED, Stage.FAILED, "The server stopped before this run started")
+    assert "error" in event_types(queued)
+    assert load_state(cli.run_id).status == RunStatus.PAID

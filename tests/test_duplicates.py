@@ -59,6 +59,7 @@ def row(run_id, invoice, status="paid", source_file="earlier"):
         "id": run_id,
         "status": status,
         "source_file": source_file,
+        "invoice_number": identity.number,
         "invoice_key": identity.key,
         "fingerprint": identity.fingerprint,
         "vendor": invoice.vendor,
@@ -118,3 +119,29 @@ def test_vendor_parenthetical_ignored_in_key():
     a = make_invoice(vendor="QuickShip Distributers (formerly FastShip Ltd.)")
     b = make_invoice(vendor="QuickShip Distributers")
     assert identify(a).key == identify(b).key
+
+
+def test_revision_marker_in_the_number_is_the_same_invoice():
+    """'INV-1004-R1' must not read as a new invoice: that would pay its full total a second time."""
+    in_number = INV_1004_REVISED.model_copy(update={"invoice_number": "INV-1004-R1", "revision": None})
+    assert identify(in_number).key == identify(INV_1004).key
+    assert verdict(in_number, row(4, INV_1004)).kind == "revised"
+
+
+def test_suffixed_number_from_the_same_vendor_may_be_a_revision():
+    suffixed = INV_1004_REVISED.model_copy(update={"invoice_number": "INV-1004A"})
+    earlier = row(4, INV_1004, source_file="data/invoices/invoice_1004.json")
+    result = compare(identify(suffixed), suffixed, [], lambda r: r["invoice"], [earlier])
+    assert result.kind == "possible_revision"
+    assert result.earlier_run_id == 4
+    assert result.message == (
+        "INV-1004A may be a revision of INV-1004 from the same vendor: invoice_1004.json was paid. "
+        "Approving pays this invoice's full $5,940.00, not a difference."
+    )
+    assert result.findings[0].code == FindingCode.POSSIBLE_REVISION
+
+
+def test_next_number_in_sequence_is_not_a_possible_revision():
+    following = INV_1004.model_copy(update={"invoice_number": "INV-10045"})
+    result = compare(identify(following), following, [], lambda r: r["invoice"], [row(4, INV_1004)])
+    assert result.kind == "new"

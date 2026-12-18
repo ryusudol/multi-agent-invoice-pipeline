@@ -117,3 +117,8 @@ def test_unknown_date_format_copied_as_written_passes():
 
 def test_blank_strings_become_null():
     assert make_invoice(vendor="  ").vendor is None
+
+
+def test_invented_discount_is_caught():
+    problems = check_extraction(make_invoice(stated_discount=50.0), source("invoice_1001.txt"))
+    assert any("stated_discount 50.0" in p for p in problems)

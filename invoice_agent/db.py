@@ -137,13 +137,19 @@ def load_inventory() -> dict[str, sqlite3.Row]:
         return {row["item"]: row for row in conn.execute("SELECT item, stock, unit_price FROM inventory")}
 
 
-def create_run(source_file: str, started_at: str) -> int:
+def create_run(source_file: str, started_at: str, stage: str = "queued") -> int:
     with transaction() as conn:
         cur = conn.execute(
-            "INSERT INTO runs (source_file, status, stage, started_at) VALUES (?, 'processing', 'queued', ?)",
-            (source_file, started_at),
+            "INSERT INTO runs (source_file, status, stage, started_at) VALUES (?, 'processing', ?, ?)",
+            (source_file, stage, started_at),
         )
         return int(cur.lastrowid or 0)
+
+
+def queued_runs() -> list[int]:
+    """Runs registered by the API worker that never started."""
+    with transaction() as conn:
+        return [row[0] for row in conn.execute("SELECT id FROM runs WHERE status = 'processing' AND stage = 'queued' ORDER BY id")]
 
 
 def update_run(run_id: int, **fields: Any) -> None:
@@ -223,6 +229,18 @@ def earlier_runs(invoice_number: str, before_run_id: int) -> list[sqlite3.Row]:
         ).fetchall()
 
 
+def earlier_vendor_runs(vendor_key: str, invoice_number: str, before_run_id: int) -> list[sqlite3.Row]:
+    """Earlier runs of the same normalized vendor under other invoice numbers, newest first. Failed and
+    duplicate runs don't count. invoice_key is '<number>/<vendor>', and a number never contains '/'."""
+    with transaction() as conn:
+        return conn.execute(
+            "SELECT * FROM runs WHERE invoice_number IS NOT NULL AND invoice_number != ? "
+            "AND substr(invoice_key, length(invoice_number) + 2) = ? AND id < ? "
+            "AND status NOT IN ('failed', 'duplicate') ORDER BY id DESC",
+            (invoice_number, vendor_key, before_run_id),
+        ).fetchall()
+
+
 def runs_for_number(invoice_number: str) -> list[sqlite3.Row]:
     with transaction() as conn:
         return conn.execute(
@@ -252,14 +270,20 @@ def paid_cents(invoice_key: str, conn: sqlite3.Connection | None = None) -> int:
         return int(row[0])
 
 
-def payment_for_total(
-    invoice_key: str, approved_total_cents: int, conn: sqlite3.Connection | None = None
-) -> sqlite3.Row | None:
-    """The payment that already brought this invoice key up to this approved total, if any."""
+def payment_for_run(run_id: int, conn: sqlite3.Connection | None = None) -> sqlite3.Row | None:
+    """The payment this run made, if any."""
     with _using(conn) as conn:
+        return conn.execute("SELECT * FROM payments WHERE run_id = ? ORDER BY id LIMIT 1", (run_id,)).fetchone()
+
+
+def newer_version(invoice_key: str, run_id: int) -> sqlite3.Row | None:
+    """The newest later run of the same invoice key that is paid or still open. Rejected, failed, and
+    duplicate runs don't supersede anything: the version before them still stands."""
+    with transaction() as conn:
         return conn.execute(
-            "SELECT * FROM payments WHERE invoice_key = ? AND approved_total_cents = ? ORDER BY id LIMIT 1",
-            (invoice_key, approved_total_cents),
+            "SELECT id, source_file, status FROM runs WHERE invoice_key = ? AND id > ? "
+            "AND status IN ('paid', 'needs_review', 'processing') ORDER BY id DESC LIMIT 1",
+            (invoice_key, run_id),
         ).fetchone()
 
 

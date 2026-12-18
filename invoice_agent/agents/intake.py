@@ -21,9 +21,12 @@ Rules:
   name as written, including a parenthetical such as '(rush order)'. Put per-line notes in `note`.
 - Only fill stated_tax_rate when a rate (like '8%' or 0.08) is written. A tax line with no rate has a null rate.
 - If the document gives a single amount (e.g. 'Amt'), that is stated_total.
+- A discount on the whole invoice (e.g. 'Discount: -$100.00', or a discount row with no item) goes in
+  stated_discount as a positive amount, not in line_items. A line sold at a reduced unit price stays a
+  line item with that price.
 - risk_signals: list what a careful AP clerk would question as potentially fraudulent: pressure to pay
-  immediately, unusual payment instructions, a due date that is not a real date or is before the invoice
-  date, suspicious sender details, and similar. Quote the exact text. Do not report arithmetic or stock problems; other checks handle those. Leave the list empty
+  immediately, unusual payment instructions, suspicious sender details, and similar. Quote the exact text.
+  Do not report arithmetic, stock, or due-date problems; other checks handle those. Leave the list empty
   when nothing is suspicious.
 """
 

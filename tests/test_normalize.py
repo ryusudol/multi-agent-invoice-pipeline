@@ -10,6 +10,8 @@ from invoice_agent.ingestion.normalize import (
     normalize_invoice_number,
     normalize_vendor,
     numbers_in,
+    extends_number,
+    split_invoice_number,
     parse_date,
     split_parenthetical,
 )
@@ -107,3 +109,32 @@ def test_catalog_match_ignores_case(catalog):
     assert catalog_match("gadget x (rush order)", catalog) == "GadgetX"
     assert catalog_match("WIDGETC", catalog) == None
     assert suggest("WIDGETC", catalog) == ["WidgetA", "WidgetB"]
+
+
+@pytest.mark.parametrize(
+    ("raw", "number", "revision"),
+    [
+        ("INV-1004-R1", "INV-1004", "R1"),
+        ("INV-1004 Rev 2", "INV-1004", "REV2"),
+        ("INV-1004-REVISED", "INV-1004", "REVISED"),
+        ("INV-10-04", "INV-10-04", None),  # not INV-1004: the separator is kept
+        ("INV-NORTH-7", "INV-NORTH-7", None),  # 'NO' is a label only as a whole word
+        ("Invoice No. NUM-55", "INV-NUM-55", None),
+        ("Invoice Number: INV-1001", "INV-1001", None),
+        ("No. 1004", "INV-1004", None),
+        ("INV1012", "INV-1012", None),
+        ("Invoice No.", None, None),
+        ("R1", "INV-R1", None),  # a revision marker alone is the number
+    ],
+)
+def test_invoice_number_labels_and_revisions(raw, number, revision):
+    assert split_invoice_number(raw) == (number, revision)
+
+
+def test_extends_number():
+    assert extends_number("INV-1004", "INV-1004A")
+    assert extends_number("INV-1004", "INV-1004-2")
+    assert extends_number("INV-1004", "INV-1004R1")
+    assert not extends_number("INV-1004", "INV-10045")  # the next number in sequence
+    assert not extends_number("INV-1004", "INV-1004")
+    assert not extends_number("INV-1004", "INV-1004-20260")

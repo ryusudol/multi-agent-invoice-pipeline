@@ -1,3 +1,5 @@
+import pytest
+
 from invoice_agent.models import FindingCode, RiskSignal, Severity
 from invoice_agent.validation.rules import match_lines, run_rules
 
@@ -151,3 +153,81 @@ def test_placeholder_number_and_vendor_count_as_missing(catalog):
     findings, _ = findings_for(make_invoice(invoice_number="Invoice No.", vendor="—"), catalog)
     missing = {f.data["field"] for f in findings if f.code == FindingCode.MISSING_FIELD}
     assert missing == {"invoice_number", "vendor"}
+
+
+def test_fractional_quantity_is_an_error(catalog):
+    invoice = make_invoice(line_items=[line("WidgetA", 2.5, 250.0)], stated_subtotal=625.0, stated_total=625.0)
+    findings, _ = findings_for(invoice, catalog)
+    assert codes(findings) == [FindingCode.INVALID_QUANTITY]
+    assert "fractional quantity 2.5" in findings[0].message
+
+
+def test_invoice_discount_is_subtracted_before_tax(catalog):
+    # $1,000 - $100 discount = $900; 10% tax on $900 = $90; total $990.
+    invoice = make_invoice(
+        line_items=[line("WidgetA", 4, 250.0)],
+        stated_subtotal=1000.0,
+        stated_discount=100.0,
+        stated_tax_rate=0.10,
+        stated_tax_amount=90.0,
+        stated_total=990.0,
+    )
+    findings, totals = findings_for(invoice, catalog)
+    assert findings == []
+    assert (totals.subtotal_cents, totals.tax_cents, totals.total_cents) == (100000, 9000, 99000)
+
+
+def test_discount_sign_does_not_matter(catalog):
+    invoice = make_invoice(line_items=[line("WidgetA", 4, 250.0)], stated_subtotal=1000.0, stated_discount=-100.0, stated_tax_amount=0.0, stated_total=900.0)
+    findings, totals = findings_for(invoice, catalog)
+    assert findings == [] and totals.total_cents == 90000
+
+
+def test_tax_on_the_undiscounted_subtotal_is_a_mismatch(catalog):
+    invoice = make_invoice(
+        line_items=[line("WidgetA", 4, 250.0)],
+        stated_subtotal=1000.0,
+        stated_discount=100.0,
+        stated_tax_rate=0.10,
+        stated_tax_amount=100.0,
+        stated_total=1000.0,
+    )
+    findings, _ = findings_for(invoice, catalog)
+    assert codes(findings) == [FindingCode.ARITHMETIC]
+    assert findings[0].message.startswith("Tax overstated by $10.00")
+
+
+def test_discount_of_the_whole_subtotal_is_an_error(catalog):
+    invoice = make_invoice(line_items=[line("WidgetA", 4, 250.0)], stated_subtotal=1000.0, stated_discount=1000.0, stated_tax_amount=0.0, stated_total=0.0)
+    findings, _ = findings_for(invoice, catalog)
+    assert codes(findings) == [FindingCode.INVALID_DISCOUNT]
+
+
+@pytest.mark.parametrize(
+    ("invoice_date", "due_date", "terms", "message"),
+    [
+        ("2026-01-20", "yesterday", "Immediate", "Due date 'yesterday' is not a date"),
+        ("2026-01-20", "2026-01-10", None, "Due date 2026-01-10 is before the invoice date 2026-01-20"),
+        ("Jan 30 2026", "2026-01-30", "Net 30", "Due date 2026-01-30 is 0 days after the invoice date, but the terms say Net 30"),
+        ("2026-01-15", "2026-02-10", "Net 30", "Due date 2026-02-10 is 26 days after the invoice date, but the terms say Net 30"),
+    ],
+)
+def test_due_date_findings(catalog, invoice_date, due_date, terms, message):
+    invoice = make_invoice(invoice_date=invoice_date, due_date=due_date, payment_terms=terms)
+    findings, _ = findings_for(invoice, catalog)
+    assert [(f.code, f.severity, f.message) for f in findings] == [(FindingCode.DUE_DATE, Severity.WARNING, message)]
+
+
+@pytest.mark.parametrize(
+    ("due_date", "terms"),
+    [
+        ("2026-02-11", "Net 30"),  # 27 days: within the 3-day tolerance
+        ("2026-02-01", "Net 15"),  # later than the terms is the vendor's loss (1001)
+        ("2026-01-15", None),  # due on receipt, no Net terms to compare
+        (None, "Net 30"),
+        ("2026-02-14", "Payment on delivery"),
+    ],
+)
+def test_due_dates_that_pass(catalog, due_date, terms):
+    findings, _ = findings_for(make_invoice(due_date=due_date, payment_terms=terms), catalog)
+    assert findings == []

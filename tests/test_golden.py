@@ -18,8 +18,8 @@ EXTRA = config.ROOT / "data" / "invoices_extra"
 # file -> (status, amount paid in cents, finding codes that must be present)
 ANSWER_KEY = {
     "invoice_1001.txt": (RunStatus.PAID, 500000, set()),
-    "invoice_1002.txt": (RunStatus.REJECTED, None, {FindingCode.INSUFFICIENT_STOCK}),
-    "invoice_1003.txt": (RunStatus.REJECTED, None, {FindingCode.OUT_OF_STOCK}),
+    "invoice_1002.txt": (RunStatus.REJECTED, None, {FindingCode.INSUFFICIENT_STOCK, FindingCode.DUE_DATE}),
+    "invoice_1003.txt": (RunStatus.REJECTED, None, {FindingCode.OUT_OF_STOCK, FindingCode.DUE_DATE}),
     "invoice_1004.json": (RunStatus.PAID, 189000, set()),
     "invoice_1004_revised.json": (RunStatus.NEEDS_REVIEW, None, {FindingCode.REVISED_INVOICE}),
     "invoice_1005.json": (RunStatus.REJECTED, None, {FindingCode.INSUFFICIENT_STOCK}),
@@ -76,6 +76,11 @@ def test_batch_matches_answer_key(replay, capsys):
     # Specific evidence the answer key calls out.
     messages = lambda name: " | ".join(f.message for f in states[name].validation.findings)  # noqa: E731
     assert "GadgetX: 20 requested" in messages("invoice_1002.txt")
+    assert "Due date 2026-01-30 is 0 days after the invoice date, but the terms say Net 30" in messages("invoice_1002.txt")
+    assert "Due date 'yesterday' is not a date" in messages("invoice_1003.txt")
+    # Every other sample's due date fits its terms (some vendors count a day or two loosely).
+    late = {name for name in ANSWER_KEY if FindingCode.DUE_DATE in finding_codes(states[name])}
+    assert late == {"invoice_1002.txt", "invoice_1003.txt"}
     assert "Total understated by $110.00" in messages("invoice_1007.csv")
     assert "SuperGizmo" in messages("invoice_1008.txt") and "MegaSprocket" in messages("invoice_1008.txt")
     assert "Total overstated by $50.00" in messages("invoice_1013.json")

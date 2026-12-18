@@ -154,3 +154,33 @@ def test_stopping_the_server_fails_queued_runs(monkeypatch):
     rows = [db.get_run(run_id) for run_id in ids]
     assert [r["status"] for r in rows] == ["paid", "failed", "failed"]
     assert rows[1]["error"] == "The server stopped before this run started"
+
+
+def test_startup_fails_runs_a_killed_server_left_queued():
+    """kill -9 skips Worker.stop(), and queued runs have no events for stale recovery to see."""
+    run_id = db.create_run(str(INVOICES / "invoice_1001.txt"), "2026-01-01T00:00:00.000+00:00")
+    with TestClient(app) as client:
+        body = client.get(f"/api/runs/{run_id}").json()
+    assert (body["status"], body["stage"]) == ("failed", "failed")
+    assert db.get_run(run_id)["error"] == "The server stopped before this run started"
+
+
+def test_superseded_version_shows_why_it_cannot_be_approved(client):
+    first = run_sample(client, "invoice_1004.json")
+    assert first["superseded_by"] is None
+    older = run_sample(client, "invoice_1010.txt")
+    assert older["status"] == "needs_review" and older["superseded_by"] is None
+    # The same 1010 text re-sent as a revision without shipping, through an upload.
+    revised = client.models  # type: ignore[attr-defined]
+    fixture = load_fixture("invoice_1010.txt")
+    fixture["intake"] = [{**fixture["intake"][-1], "stated_shipping": None, "stated_total": 7035.0}]
+    revised.load(fixture)
+    text = (INVOICES / "invoice_1010.txt").read_text()
+    text = text.replace("                               Shipping:       $150.00\n", "").replace("$7,185.00", "$7,035.00")
+    started = client.post("/api/runs", files={"file": ("invoice_1010_r1.txt", text.encode())})
+    app.state.worker.wait()
+    newer_id = started.json()["id"]
+    detail = client.get(f"/api/invoices/{older['id']}").json()
+    assert detail["superseded_by"] == {"run_id": newer_id, "file": "invoice_1010_r1.txt", "status": "needs_review"}
+    refused = client.post(f"/api/invoices/{older['id']}/review", json={"decision": "approve"})
+    assert refused.status_code == 409 and "can only be rejected" in refused.json()["detail"]

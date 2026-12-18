@@ -1,7 +1,8 @@
 """Mock payment with duplicate-payment prevention.
 
-Pays the approved total minus what was already paid for the same invoice key, once per
-idempotency key `{invoice key}:delta:{previously paid}->{approved total}`.
+Pays the approved total minus what was already paid for the same invoice key, at most once per run,
+under the idempotency key `{invoice key}:delta:{previously paid}->{approved total}`. When earlier
+versions already paid more than this total, nothing is paid and the excess is reported as overpaid.
 """
 
 from invoice_agent import db
@@ -20,9 +21,9 @@ def _amount(amount_cents: int) -> str:
     return f"{amount_cents / 100:.2f}"
 
 
-def amount_due(invoice_key: str, approved_total_cents: int) -> int:
-    """What pay() would send now: 0 if this total was already reached, else the unpaid difference."""
-    if db.payment_for_total(invoice_key, approved_total_cents) is not None:
+def amount_due(invoice_key: str, approved_total_cents: int, run_id: int | None = None) -> int:
+    """What pay() would send now: 0 if this run already paid, else the unpaid difference."""
+    if run_id is not None and db.payment_for_run(run_id) is not None:
         return 0
     return max(approved_total_cents - db.paid_cents(invoice_key), 0)
 
@@ -46,9 +47,9 @@ def pay(
     # One write-locked transaction: two approvals of different versions of the same invoice (CLI and
     # dashboard at once) can't both read the same "already paid" and each pay their own difference.
     with db.write_lock() as conn:
-        existing = db.payment_for_total(invoice_key, approved_total_cents, conn)
-        if existing is not None:
-            previously = approved_total_cents - existing["amount_cents"]
+        existing = db.payment_for_run(run_id, conn)
+        if existing is not None:  # this run paid before (a retry): never pay it twice
+            previously = existing["approved_total_cents"] - existing["amount_cents"]
             return result("already_paid", existing["amount_cents"], previously, existing["idempotency_key"], existing["id"])
 
         previously_paid = db.paid_cents(invoice_key, conn)
@@ -79,7 +80,7 @@ def payment_note(result: PaymentResult) -> str:
     if result.status == "paid":
         return "Paid the difference from an earlier version" if result.previously_paid_cents else ""
     if result.status == "already_paid":
-        return "Already paid by an earlier run; no new payment"
+        return "Already paid by this run; no new payment"
     if result.overpaid_cents:
         return f"Overpaid by {format_money(result.overpaid_cents, result.currency)}: earlier versions paid more than this total"
     return "Nothing due: already paid in full"

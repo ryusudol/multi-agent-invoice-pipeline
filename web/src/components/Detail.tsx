@@ -64,7 +64,7 @@ function Summary({ run, queued, onSelect }: { run: RunDetail; queued: boolean; o
   return (
     <div className="max-w-4xl space-y-10">
       {run.status === "processing" && <Working run={run} queued={queued} />}
-      {run.status === "needs_review" && <ReviewBox run={run} />}
+      {run.status === "needs_review" && <ReviewBox run={run} onSelect={onSelect} />}
 
       <dl className="border-t border-line">
         {decision && (
@@ -152,7 +152,7 @@ function Working({ run, queued }: { run: RunDetail; queued: boolean }) {
   );
 }
 
-function ReviewBox({ run }: { run: RunDetail }) {
+function ReviewBox({ run, onSelect }: { run: RunDetail; onSelect: (id: number) => void }) {
   const [comment, setComment] = useState("");
   const [confirming, setConfirming] = useState(false);
   const queryClient = useQueryClient();
@@ -165,6 +165,7 @@ function ReviewBox({ run }: { run: RunDetail }) {
   });
   const total = run.total_cents ?? 0;
   const due = run.due_on_approval_cents ?? total;
+  const newer = run.superseded_by;
   const question =
     due === total
       ? `${money(due, run.currency)} will be paid to ${run.vendor}.`
@@ -185,6 +186,15 @@ function ReviewBox({ run }: { run: RunDetail }) {
           </li>
         ))}
       </ul>
+      {newer && (
+        <p className="mt-4 text-[15px] text-warn-ink">
+          A newer version of this invoice,{" "}
+          <button className="underline decoration-warn/60 underline-offset-4 hover:decoration-warn-ink" onClick={() => onSelect(newer.run_id)}>
+            {newer.file}
+          </button>
+          , is {STATUS_LABEL[newer.status].toLowerCase()}. This version can only be rejected.
+        </p>
+      )}
       <label className="mt-6 block">
         <span className="eyebrow">Comment (optional)</span>
         <textarea
@@ -208,7 +218,7 @@ function ReviewBox({ run }: { run: RunDetail }) {
           </div>
         ) : (
           <div className="flex flex-wrap gap-3">
-            <Button onClick={() => setConfirming(true)}>Approve{due > 0 ? ` · Pay ${money(due, run.currency)}` : ""}</Button>
+            {!newer && <Button onClick={() => setConfirming(true)}>Approve{due > 0 ? ` · Pay ${money(due, run.currency)}` : ""}</Button>}
             <Button variant="danger" onClick={() => review.mutate("reject")} disabled={review.isPending}>Reject</Button>
           </div>
         )}
@@ -251,6 +261,7 @@ function Document({ run }: { run: RunDetail }) {
                 {field("Due date", invoice.due_date)}
                 {field("Currency", invoice.currency, invoice.currency ? null : "USD (default)")}
                 {field("Subtotal", amount(invoice.stated_subtotal))}
+                {invoice.stated_discount != null && field("Discount", amount(-Math.abs(invoice.stated_discount)))}
                 {invoice.stated_tax_amount != null && field("Tax", amount(invoice.stated_tax_amount))}
                 {invoice.stated_shipping != null && field("Shipping", amount(invoice.stated_shipping))}
                 {field("Total", amount(invoice.stated_total))}

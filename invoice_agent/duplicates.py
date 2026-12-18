@@ -10,6 +10,7 @@ from typing import Any
 
 from invoice_agent.ingestion.normalize import (
     cents,
+    extends_number,
     format_money,
     item_key,
     normalize_currency,
@@ -116,18 +117,55 @@ def _revision_message(number: str, row: Row, before: int, after: int, added: lis
     )
 
 
+def _possible_revision(identity: InvoiceIdentity, invoice: Invoice, related: Sequence[Row]) -> DuplicateVerdict | None:
+    """A number that is another number of the same vendor plus a short suffix ('INV-1004A' after 'INV-1004')
+    may be a revision the number parser can't tell. Paying it would pay its full total, so a human checks."""
+    row = next(
+        (r for r in related if extends_number(r["invoice_number"], identity.number) or extends_number(identity.number, r["invoice_number"])),
+        None,
+    )
+    if row is None:
+        return None
+    currency = normalize_currency(invoice.currency)
+    total = format_money(compute_totals(invoice).payable_cents, currency)
+    message = (
+        f"{identity.number} may be a revision of {row['invoice_number']} from the same vendor: {_file(row)} "
+        f"{_earlier_status(row)}. Approving pays this invoice's full {total}, not a difference."
+    )
+    return DuplicateVerdict(
+        kind="possible_revision",
+        message=message,
+        **_earlier(row),
+        findings=[
+            Finding(
+                code=FindingCode.POSSIBLE_REVISION,
+                severity=Severity.WARNING,
+                message=message,
+                data={"earlier_run_id": row["id"], "earlier_number": row["invoice_number"]},
+            )
+        ],
+    )
+
+
 def compare(
-    identity: InvoiceIdentity | None, invoice: Invoice, earlier: Sequence[Row], load_invoice: Callable[[Row], Invoice]
+    identity: InvoiceIdentity | None,
+    invoice: Invoice,
+    earlier: Sequence[Row],
+    load_invoice: Callable[[Row], Invoice],
+    related: Sequence[Row] = (),
 ) -> DuplicateVerdict:
     """Compare against earlier runs (newest first) with the same normalized invoice number.
 
     `earlier` rows need id, source_file, status, invoice_key, fingerprint, vendor.
     `load_invoice(row)` returns that run's Invoice.
+    `related` are the same vendor's earlier runs under other numbers (newest first), checked only when
+    the number itself is new.
     """
     if identity is None:
         return DuplicateVerdict(kind="no_number", message="No invoice number, so duplicate check skipped")
     if not earlier:
-        return DuplicateVerdict(kind="new", message=f"{identity.number} has not been seen before")
+        possible = _possible_revision(identity, invoice, related)
+        return possible or DuplicateVerdict(kind="new", message=f"{identity.number} has not been seen before")
 
     same_key = [row for row in earlier if row["invoice_key"] == identity.key]
     for row in same_key:

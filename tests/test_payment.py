@@ -37,13 +37,22 @@ def test_pays(bank):
     assert bank == [("Precision Parts Ltd.", 1890.0, "USD", result.idempotency_key)]
 
 
-def test_same_approval_pays_once(bank):
-    first = pay_1004(189000)
+def test_same_total_from_another_run_pays_nothing(bank):
+    pay_1004(189000)
     second = pay_1004(189000, run_id=2)
-    assert second.status == "already_paid"
-    assert second.payment_id == first.payment_id
+    assert (second.status, second.amount_cents, second.overpaid_cents) == ("nothing_due", 0, 0)
+    assert payment_note(second) == "Nothing due: already paid in full"
     assert len(bank) == 1
     assert db.paid_cents(KEY) == 189000
+
+
+def test_retry_of_the_same_run_pays_once(bank):
+    first = pay_1004(189000)
+    again = pay_1004(189000)
+    assert again.status == "already_paid"
+    assert again.payment_id == first.payment_id
+    assert again.idempotency_key == first.idempotency_key
+    assert len(bank) == 1
 
 
 def test_revision_pays_only_the_difference():
@@ -67,19 +76,32 @@ def test_lower_total_after_payment_pays_nothing(bank):
     assert len(bank) == 1
 
 
+def test_lower_revision_after_two_payments_reports_the_overpayment(bank):
+    """v1 $1,890 and v2 $5,940 are paid; a v3 with other lines but v1's total must not look settled by v1's
+    payment: $5,940 went out, so $4,050 is overpaid."""
+    pay_1004(189000)
+    pay_1004(594000, run_id=2)
+    third = pay_1004(189000, run_id=3)
+    assert (third.status, third.amount_cents, third.previously_paid_cents, third.overpaid_cents) == ("nothing_due", 0, 594000, 405000)
+    assert len(bank) == 2
+
+
 def test_amount_due_matches_what_pay_sends():
     assert amount_due(KEY, 189000) == 189000
     pay_1004(189000)
-    assert amount_due(KEY, 189000) == 0
-    assert amount_due(KEY, 594000) == 405000
+    assert amount_due(KEY, 189000, run_id=1) == 0
+    assert amount_due(KEY, 189000, run_id=2) == 0
+    assert amount_due(KEY, 594000, run_id=2) == 405000
     assert pay_1004(594000, run_id=2).amount_cents == 405000
-    assert amount_due(KEY, 594000) == 0
+    assert amount_due(KEY, 594000, run_id=2) == 0
+    assert amount_due(KEY, 189000, run_id=3) == 0
 
 
 def test_payment_notes():
     assert payment_note(pay_1004(189000)) == ""
     assert payment_note(pay_1004(594000, run_id=2)) == "Paid the difference from an earlier version"
-    assert payment_note(pay_1004(594000, run_id=3)).startswith("Already paid")
+    assert payment_note(pay_1004(594000, run_id=2)) == "Already paid by this run; no new payment"
+    assert payment_note(pay_1004(594000, run_id=3)) == "Nothing due: already paid in full"
     assert payment_note(pay_1004(500000, run_id=4)).startswith("Overpaid by $940.00")
 
 

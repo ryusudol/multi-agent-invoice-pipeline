@@ -40,6 +40,7 @@ export interface Invoice {
   currency: string | null;
   line_items: LineItem[];
   stated_subtotal: number | null;
+  stated_discount?: number | null; // absent on runs saved before it existed
   stated_tax_rate: number | null;
   stated_tax_amount: number | null;
   stated_shipping: number | null;
@@ -109,6 +110,7 @@ export interface RunDetail extends RunSummary {
   state: RunState;
   due_date: string | null;
   due_on_approval_cents: number | null;
+  superseded_by: { run_id: number; file: string; status: RunStatus } | null; // a newer version is paid or open
   events: PipelineEvent[];
 }
 

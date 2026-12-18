@@ -10,7 +10,11 @@ HUMAN_REVIEW_CODES = {
     FindingCode.PRICE_ABOVE_CATALOG,
     FindingCode.REVISED_INVOICE,
     FindingCode.VENDOR_CONFLICT,
+    FindingCode.POSSIBLE_REVISION,
 }
+
+# Warnings the VP and Critic must address in a strict review, with the label shown for each.
+STRICT_REVIEW_CODES = {FindingCode.RISK_SIGNAL: "Risk signal", FindingCode.DUE_DATE: "Due date"}
 
 
 def evaluate(report: ValidationReport) -> PolicyResult:
@@ -30,9 +34,9 @@ def evaluate(report: ValidationReport) -> PolicyResult:
             f"Total over {threshold}: confirm every line's item, quantity, and price against the catalog and stock"
         )
     for finding in report.warnings:
-        if finding.code == FindingCode.RISK_SIGNAL:
-            reasons.append(f"Risk signal: {finding.message}")
-            checklist.append(f"Address risk signal: {finding.message}")
+        if label := STRICT_REVIEW_CODES.get(finding.code):
+            reasons.append(f"{label}: {finding.message}")
+            checklist.append(f"Address {label.lower()}: {finding.message}")
     if reasons:
         return PolicyResult(mode=PolicyMode.STRICT, reasons=reasons, checklist=checklist)
     return PolicyResult(mode=PolicyMode.STANDARD, reasons=["All checks passed"])

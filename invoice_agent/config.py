@@ -21,6 +21,8 @@ AGENT_TIMEOUT_SECONDS = 180
 STRICT_REVIEW_THRESHOLD_CENTS = 10_000_00
 # Stated vs computed amounts may differ by at most this much (rounding).
 MONEY_TOLERANCE_CENTS = 1
+# A due date may come this many days before the Net terms imply (vendors count loosely) without a finding.
+DUE_DATE_TOLERANCE_DAYS = 3
 
 # Extraction retries after a schema, parse, or source-match failure.
 EXTRACTION_RETRIES = 2

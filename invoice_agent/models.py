@@ -43,6 +43,11 @@ class Invoice(BaseModel):
     )
     line_items: list[LineItem] = Field(description="One entry per invoice line, in document order. Never merge lines.")
     stated_subtotal: float | None = Field(description="Subtotal as written; null if not written")
+    stated_discount: float | None = Field(
+        default=None,
+        description="Invoice-level discount as a positive amount ('Discount: -$100.00' -> 100.00); null if none. "
+        "A per-line discount stays in that line's unit price.",
+    )
     stated_tax_rate: float | None = Field(
         description="Tax rate as a fraction (8% -> 0.08), only if a rate is written; null otherwise"
     )
@@ -88,6 +93,7 @@ class FindingCode(StrEnum):
     MISSING_FIELD = "missing_field"
     INVALID_QUANTITY = "invalid_quantity"
     INVALID_PRICE = "invalid_price"
+    INVALID_DISCOUNT = "invalid_discount"
     UNKNOWN_ITEM = "unknown_item"
     OUT_OF_STOCK = "out_of_stock"
     INSUFFICIENT_STOCK = "insufficient_stock"
@@ -95,8 +101,10 @@ class FindingCode(StrEnum):
     PRICE_ABOVE_CATALOG = "price_above_catalog"
     NON_USD_CURRENCY = "non_usd_currency"
     RISK_SIGNAL = "risk_signal"
+    DUE_DATE = "due_date"
     REVISED_INVOICE = "revised_invoice"
     VENDOR_CONFLICT = "vendor_conflict"
+    POSSIBLE_REVISION = "possible_revision"
 
 
 class Finding(BaseModel):
@@ -145,7 +153,7 @@ class InvoiceIdentity(BaseModel):
 
 
 class DuplicateVerdict(BaseModel):
-    kind: Literal["new", "identical", "revised", "vendor_conflict", "no_number"]
+    kind: Literal["new", "identical", "revised", "possible_revision", "vendor_conflict", "no_number"]
     earlier_run_id: int | None = None
     earlier_status: RunStatus | None = None
     earlier_file: str | None = None  # file name, e.g. invoice_1004.json

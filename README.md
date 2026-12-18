@@ -53,11 +53,11 @@ uv run python main.py --invoice_path=data/invoices/                   # a folder
 | Step | Who | What |
 |---|---|---|
 | Extract | Intake agent | Reads any format into a typed invoice. Retries when the schema, the parse, or a check against the source text fails |
-| Duplicates | Code | A repeated invoice ends as a duplicate. The same number with different content goes to review |
-| Validate | Validation agent + code | The agent matches line items using inventory tools. Code rules check stock, arithmetic, prices, and missing fields |
+| Duplicates | Code | A repeated invoice ends as a duplicate. The same number with different content (including a revision marker such as `-R1` in the number) goes to review, and so does a number that looks like a revision of the same vendor's earlier one |
+| Validate | Validation agent + code | The agent matches line items using inventory tools. Code rules check stock, arithmetic (including an invoice-level discount), prices, missing fields, and the due date against the payment terms |
 | Policy | Code | Hard rules settle what they can (reject, or needs a human). The agents can't overrule them |
 | Approve | VP + critic agents | The VP agent drafts a decision and the critic agent audits it, for up to 3 rounds |
-| Settle | Code | Mock payment (idempotent, so it pays only the difference on a revised invoice), or a recorded rejection |
+| Settle | Code | Mock payment (idempotent, so it pays only the difference on a revised invoice, and an older version can't be approved once a newer one is paid or open), or a recorded rejection |
 
 - **Audit trail:** every step is saved to SQLite as an event and logged to `logs/pipeline.jsonl`.
 - **Results:** on the 20 sample invoices the system pays 6, rejects 8, sends 3 to review, and flags 3 duplicates.

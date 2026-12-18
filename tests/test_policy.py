@@ -33,7 +33,13 @@ def test_errors_reject_even_with_review_warnings():
 
 
 def test_review_codes_need_a_human():
-    for code in (FindingCode.NON_USD_CURRENCY, FindingCode.PRICE_ABOVE_CATALOG, FindingCode.REVISED_INVOICE, FindingCode.VENDOR_CONFLICT):
+    for code in (
+        FindingCode.NON_USD_CURRENCY,
+        FindingCode.PRICE_ABOVE_CATALOG,
+        FindingCode.REVISED_INVOICE,
+        FindingCode.VENDOR_CONFLICT,
+        FindingCode.POSSIBLE_REVISION,
+    ):
         result = evaluate(report(500000, (code, Severity.WARNING)))
         assert result.mode == PolicyMode.HUMAN_REVIEW
         assert result.fixed_outcome == Outcome.NEEDS_REVIEW
@@ -64,3 +70,10 @@ def test_risk_signal_is_strict():
 
 def test_clean_is_standard():
     assert evaluate(report()).mode == PolicyMode.STANDARD
+
+
+def test_due_date_is_strict():
+    result = evaluate(report(500000, (FindingCode.DUE_DATE, Severity.WARNING)))
+    assert result.mode == PolicyMode.STRICT
+    assert result.reasons == ["Due date: due_date"]
+    assert result.checklist == ["Address due date: due_date"]

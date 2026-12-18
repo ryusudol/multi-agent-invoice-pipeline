@@ -39,6 +39,7 @@ def check_extraction(invoice: Invoice, source: str) -> list[str]:
         number_missing(f"line {n} stated_amount", item.stated_amount)
 
     number_missing("stated_subtotal", invoice.stated_subtotal)
+    number_missing("stated_discount", invoice.stated_discount)
     number_missing("stated_tax_amount", invoice.stated_tax_amount)
     number_missing("stated_shipping", invoice.stated_shipping)
     number_missing("stated_total", invoice.stated_total)

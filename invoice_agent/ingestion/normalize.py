@@ -24,6 +24,11 @@ _DATE_FORMATS = (
     "%B %d, %Y",
     "%d %B %Y",
 )
+_DOCUMENT_LABELS = {"INVOICE", "INV"}
+_NUMBER_LABELS = {"NO", "NUMBER", "NUM", "NBR"}
+_GLUED_LABEL = re.compile(r"^(?:INVOICE|INV)(?=\d)")
+_REVISION_TOKEN = re.compile(r"^(?:R|REV|V)\d+$")
+_REVISION_WORDS = {"REV", "REVISED", "REVISION"}
 _CURRENCY_ALIASES = {"$": "USD", "US$": "USD", "USD": "USD", "€": "EUR", "£": "GBP"}
 
 
@@ -78,13 +83,54 @@ def item_key(description: str) -> str:
     return re.sub(r"\s+", "", description)
 
 
-def normalize_invoice_number(raw: str | None) -> str | None:
-    """'Inv #: 1002', 'INV 1012', '#INV-1010' -> 'INV-1002', 'INV-1012', 'INV-1010'."""
+def split_invoice_number(raw: str | None) -> tuple[str | None, str | None]:
+    """The normalized number, and a revision marker written into it: 'INV-1004-R1' -> ('INV-1004', 'R1').
+
+    Only whole label tokens are dropped ('Invoice No.', 'INV'), and the remaining tokens keep a separator,
+    so 'INV-NORTH-7' stays 'INV-NORTH-7' and 'INV-10-04' is not 'INV-1004'.
+    """
     if not raw:
-        return None
-    core = re.sub(r"[^A-Z0-9]", "", fix_ocr_digits(raw).upper())
-    core = re.sub(r"^(INVOICE|INV)(NUMBER|NUM|NO)?", "", core)
-    return f"INV-{core}" if core else None
+        return None, None
+    tokens = re.findall(r"[A-Z0-9]+", fix_ocr_digits(raw).upper())
+    first = True
+    while tokens:  # 'Invoice Number: INV-1001' -> '1001'; 'No. 7' -> '7'; 'NUM-55' after a label stays
+        document_label = tokens[0] in _DOCUMENT_LABELS
+        if document_label:
+            tokens.pop(0)
+        if (document_label or first) and tokens and tokens[0] in _NUMBER_LABELS:
+            tokens.pop(0)
+        if not document_label:
+            break
+        first = False
+    if tokens:
+        tokens[0] = _GLUED_LABEL.sub("", tokens[0])  # 'INV1012' -> '1012'
+    revision = None
+    if len(tokens) > 1 and _REVISION_TOKEN.match(tokens[-1]):
+        revision = tokens.pop()
+    elif len(tokens) > 2 and tokens[-2] in _REVISION_WORDS and tokens[-1].isdigit():
+        revision = tokens[-2] + tokens[-1]
+        del tokens[-2:]
+    elif len(tokens) > 1 and tokens[-1] in _REVISION_WORDS:
+        revision = tokens.pop()
+    return (f"INV-{'-'.join(tokens)}" if tokens else None), revision
+
+
+def normalize_invoice_number(raw: str | None) -> str | None:
+    """'Inv #: 1002', 'INV 1012', '#INV-1010', 'INV-1004-R1' -> 'INV-1002', 'INV-1012', 'INV-1010', 'INV-1004'."""
+    return split_invoice_number(raw)[0]
+
+
+def extends_number(base: str, number: str) -> bool:
+    """True if `number` is `base` with a short suffix, as a revision might be: 'INV-1004A', 'INV-1004-2'.
+    'INV-10045' is not: a digit straight after the base reads as the next number in sequence."""
+    if number == base or not number.startswith(base):
+        return False
+    rest = number[len(base) :]
+    if rest.startswith("-"):
+        rest = rest[1:]
+    elif not (base[-1].isdigit() and rest[0].isalpha()):
+        return False
+    return 0 < len(rest) <= 4
 
 
 def normalize_vendor(raw: str | None) -> str | None:
